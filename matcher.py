@@ -641,7 +641,11 @@ def resolve_mark(person, day, slot, ranges=None):
         return m
     if person.get("mode") == "detail" and person.get("busy_set"):
         busy = person.get("busy", {})
-        return busy_mark(busy.get(day, []), slot, ranges, busy.get(next_day(day), []))
+        m = busy_mark(busy.get(day, []), slot, ranges, busy.get(next_day(day), []))
+        covered = person.get("busy_days")             # 記録の無い前のデータは、今までどおり全部の日を読み込んだものとして扱う
+        if covered is not None and day not in covered and m != "x":
+            return None                               # 予定を読み込んでいない日：予定と重なる枠（✕）だけ分かる
+        return m
     return None
 
 
@@ -1072,6 +1076,17 @@ def validate_changes(event, body):
                 clean[day] = merged
         out["busy"] = clean
         out["busy_set"] = True
+        # どの候補日の分の予定を読み込んだか（busy_days）。読み込んでいない日（あとから足した候補日）は、
+        # 予定と重なる枠だけ ✕ にし、ほかは未入力にする（○ にしない。利用者の指定）。
+        # 今の画面は、読み込んだときはその時点の候補日を、予定を1つ消す・手で足すなどのときは前の記録をそのまま送る。
+        # 記録が付いていないのは前の版の画面からの読み込みなので、その時点の候補日を読み込んだものとして扱う
+        if "busy_days" not in body:
+            out["busy_days"] = sorted(days)
+    if "busy_days" in body and body["busy_days"] is not None:
+        bd = body["busy_days"]
+        if not isinstance(bd, list) or any(not isinstance(x, str) for x in bd):
+            raise MatcherError("予定の形が正しくありません")
+        out["busy_days"] = sorted(set(bd) & days)
     if "fixed" in body:                                # プルダウンで個別に選んだ枠（まとめて選択で変えない）
         fixed = body["fixed"]
         if not isinstance(fixed, dict):
@@ -1138,7 +1153,8 @@ def public_view(event, people, viewer_admin=False):
         "people": [{"id": p["id"], "name": p["name"], "mode": p["mode"], "color": p.get("color"), "memo": p.get("memo", ""),
                     "marks": p.get("marks", {}), "fixed": p.get("fixed", {}),
                     "busy": p.get("busy", {}) if p["mode"] == "detail" else {},
-                    "busy_set": bool(p.get("busy_set")), "updated": p.get("updated")} for p in people],
+                    "busy_set": bool(p.get("busy_set")), "busy_days": p.get("busy_days") if p["mode"] == "detail" else None,
+                    "updated": p.get("updated")} for p in people],
         "tally": table, "best": best_slots(event, table), "admin": bool(viewer_admin),
         "slots": {s: list(r) for s, r in slot_ranges(event).items()},
     }
@@ -1350,7 +1366,8 @@ class Matcher:
         busy は日ごとの予定の時刻（分）だけ。予定の名前は受け取らない"""
         event, _ = self.store.get(eid)
         name = clean_text(name, MAX_NAME, "名前")
-        changes = validate_changes(event, {"name": name, "mode": "detail", "busy": busy})
+        # ブラウザで読み込んだ人と同じ処理：読み込んだ候補日（作ったときの候補日全部）も一緒に記録する
+        changes = validate_changes(event, {"name": name, "mode": "detail", "busy": busy, "busy_days": period_days(event)})
         person, key = self.store.join(eid, name, "detail")
         self.store.save(eid, person["id"], key, changes)
         _log(f"作った人の予定を入れました（予定のある日 {len(changes['busy'])} 日）")

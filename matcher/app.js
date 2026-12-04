@@ -387,7 +387,16 @@ function busyMark(ivs, slot, nextIvs) {
   return "o";
 }
 const nextIso = (iso) => isoOf(addDays(dateOf(iso), 1));
-function autoMark(p, iso, slot) { return p.mode === "detail" && p.busy_set ? busyMark(p.busy[iso], slot, p.busy[nextIso(iso)]) : null; }
+/* サーバーの resolve_mark と同じ。予定を読み込んでいない日（あとから足した候補日。busy_days に無い日）は、
+   予定と重なる枠だけ ✕ にし、ほかは未入力（null）にする */
+function autoMark(p, iso, slot) {
+  if (!(p.mode === "detail" && p.busy_set)) return null;
+  const m = busyMark(p.busy[iso], slot, p.busy[nextIso(iso)]);
+  return p.busy_days && !p.busy_days.includes(iso) && m !== "x" ? null : m;
+}
+/* 予定を保存するときに一緒に送る、読み込んだ候補日の記録。読み込んだとき（shareImport）だけ今の候補日にし、
+   予定を1つ消す・手で足す・すべて消す・元に戻すでは前の記録をそのまま送る（読み込んでいない日を読み込んだことにしない） */
+const keepBusyDays = (p) => (p.busy_days ? p.busy_days.slice() : null);
 /* 予定を受け取る日：候補日と、その翌日（夜が 24時を越えるときの未明の分） */
 const busyDays = () => [...new Set(S.data.event.days.flatMap((iso) => [iso, nextIso(iso)]))].sort();
 function resolveMark(p, iso, slot) { return (p.marks[iso] || {})[slot] || autoMark(p, iso, slot); }
@@ -1034,7 +1043,7 @@ function detailPanel(p) {
   // 予定を1つ消した直後は「元に戻す」を出す（確認の窓は、何件も消すときに煩わしいので出さない）
   if (S.undo && S.undo.pid === p.id) shared.append(el("div", { class: "row undo", role: "status" },
     el("span", { text: `${S.undo.text} を消しました` }),
-    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveNow({ busy: u.busy }); } })));
+    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveNow({ busy: u.busy, busy_days: keepBusyDays(p) }); } })));
   if (keys.length) {
     const ul = el("ul", { class: "ivs" });
     const span = (s, e) => (s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}`);
@@ -1043,7 +1052,7 @@ function detailPanel(p) {
       el("button", { type: "button", class: "small del", "aria-label": `${md(iso)} ${span(s, e)} の予定を消す`, text: "✕", onclick: () => {
         const b = JSON.parse(JSON.stringify(p.busy)); b[iso].splice(i, 1); if (!b[iso].length) delete b[iso];
         S.undoNext = { pid: p.id, busy: JSON.parse(JSON.stringify(p.busy)), text: `${md(iso)} ${span(s, e)}` };
-        saveNow({ busy: b }); } }),
+        saveNow({ busy: b, busy_days: keepBusyDays(p) }); } }),
       el("span", { class: "d", text: md(iso) }),
       el("span", { text: s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}` }))));
     shared.append(ul);
@@ -1059,9 +1068,9 @@ function detailPanel(p) {
       let iv;
       if (allDay.checked) iv = [0, 1440];
       else { const s = toMin(sIn.value || "0:0"); let e = toMin(eIn.value || "0:0"); if (e === 0) e = 1440; if (!(e > s)) { setStatus("終了は開始より後にしてください（日をまたぐ予定は2つに分けてください）", true, "dStatus"); return; } iv = [s, e]; }
-      saveNow({ busy: unionBusy(p.busy, { [dSel.value]: [iv] }) });
+      saveNow({ busy: unionBusy(p.busy, { [dSel.value]: [iv] }), busy_days: keepBusyDays(p) });
     } })));
-  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveNow({ busy: {} }); } })));
+  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveNow({ busy: {}, busy_days: keepBusyDays(p) }); } })));
   box.append(shared);
   return box;
 }
@@ -1106,7 +1115,7 @@ function shareImport(p, busy, tent) {
   S.pending = null;
   const t = applyTentative(p, busy, tent);
   if (t.n) { p.marks = t.marks; p.fixed = t.fixed; S.unsaved = true; }   // 印も一緒に送る（saveNow はまだ保存していない変更をまとめて送る）
-  saveNow({ busy });
+  saveNow({ busy, busy_days: S.data.event.days.slice() });   // 読み込んだ予定は、今の候補日全部の分
 }
 
 /* ---------- 入力の書き出し（ほかの日程あわせの「インポート」で読める形） ---------- */
