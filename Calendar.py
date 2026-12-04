@@ -2174,8 +2174,7 @@ PURGE_PERMISSION_HELP = ("ボットに「メッセージの管理」と「メッ
 def match_announcement(event, url, admin_url=None):
     """日程あわせを作ったときにチャンネルへ出す文（タイトル・期間・概要の冒頭・URL・作った人用のリンク）。
     作った人用のリンクもチャンネルに出す（利用者の指定）。チャンネルを見られる人は誰でも管理できるようになる"""
-    first, last = date.fromisoformat(event["first"]), date.fromisoformat(event["last"])
-    lines = [f"📅 **{discord.utils.escape_markdown(event['title'])}** の日程あわせ（{first.month}/{first.day}〜{last.month}/{last.day}）"]
+    lines = [f"📅 **{discord.utils.escape_markdown(event['title'])}** の日程あわせ（{matcher.days_text(event)}）"]
     desc = (event.get("description") or "").strip()
     if desc:
         head = desc if len(desc) <= 300 else desc[:300] + "…"
@@ -2768,7 +2767,9 @@ async def activity_match(session_token, body, now=None):
         event, admin = await asyncio.to_thread(
             lambda: MATCHER.create(body.get("title"), first, last, f"discord:{user_id}",
                                    description=body.get("description"), slots=body.get("slots"),
-                                   tone=body.get("tone") or "auto"))
+                                   tone=body.get("tone") or "auto", days=body["days"] if "days" in body else None))
+        # とびとびの候補日では、最初と最後の日はサーバーが決めた候補日から取る（作った人の予定はこの間を読む）
+        first, last = date.fromisoformat(event["first"]), date.fromisoformat(event["last"])
     except matcher.MatcherError as e:
         with _activity_lock:
             session["used"] = False

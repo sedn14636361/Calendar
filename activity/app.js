@@ -181,7 +181,8 @@ function renderMonth() {
       const st = freeState(key);
       if (st) b.classList.add(st);
       if (key === F.start || key === F.end) b.classList.add("edge");
-      label += { inrange: "（出力する）", offday: "（曜日の指定で出力しない）", skipped: "（出力しない）" }[st] || "";
+      label += (S.kind === "match" ? { inrange: "（候補日）", skipped: "（候補にしない）" }
+        : { inrange: "（出力する）", offday: "（曜日の指定で出力しない）", skipped: "（出力しない）" })[st] || "";
       if (F.add.has(key) && !inRange(key)) label += "（個別に選んだ日）";
       if (key === F.start) label += "（開始日）";
       if (key === F.end) label += "（終了日）";
@@ -240,7 +241,7 @@ function tapFree(key) {
       F.skip.delete(key);
       if (!inRange(key)) F.add.add(key);
     } else if (inRange(key)) {
-      setStatus("範囲の中の日は、もう出力する日に入っています");
+      setStatus(S.kind === "match" ? "範囲の中の日は、もう候補日に入っています" : "範囲の中の日は、もう出力する日に入っています");
       return;
     } else if (F.add.has(key)) {                      // もう一度タップ：外す
       F.add.delete(key);
@@ -252,7 +253,7 @@ function tapFree(key) {
     else if (inRange(key)) F.skip.add(key);
     else if (F.add.has(key)) F.add.delete(key);       // 範囲の外で1日ずつ選んだ日は、選んだのを取り消す
     else {
-      setStatus("出力する日ではありません。色の付いた日をタップしてください", true);
+      setStatus(S.kind === "match" ? "候補日ではありません。色の付いた日をタップしてください" : "出力する日ではありません。色の付いた日をタップしてください", true);
       return;
     }
   } else {
@@ -328,24 +329,29 @@ function choiceButtons(boxId, items, isOn, onPick, attr) {
     box.append(b);
   }
 }
-function renderFree() {
+/* 範囲・1日ずつ選ぶ日・選ばない日の切り替えと、リセット（空き日の画面と日程あわせの画面で同じ。利用者の指定） */
+function renderPickTools() {
+  const what = S.kind === "match" ? "候補にする" : "出力する", not = S.kind === "match" ? "候補にしない" : "出力しない";
   for (const v of ["range", "add", "skip"]) $(`pick-${v}`).setAttribute("aria-checked", String(F.pick === v));
   $("month-hint").textContent = F.pick === "add"
-    ? "出力したい日を1日ずつタップしてください（範囲の外でも選べます）。もう一度タップすると外れます。"
+    ? `${what.replace("する", "したい")}日を1日ずつタップしてください（範囲の外でも選べます）。もう一度タップすると外れます。`
     : F.pick === "skip"
-      ? "出力しない日をタップしてください。もう一度タップすると戻ります。"
+      ? `${not}日をタップしてください。もう一度タップすると戻ります。`
       : F.start === null
         ? "開始日をタップし、続けて終了日をタップしてください。月をまたぐときは ‹ › で月を移ってからタップします。"
         : F.end === null
           ? "終了日をタップしてください。同じ日をもう一度タップすると1日だけになります。"
           : "範囲より後の日をタップすると範囲が伸び、前の日をタップすると開始日が移ります。範囲の中の日をタップすると、近い方の端がそこへ動きます。";
   const hasDays = F.add.size > 0 || F.skip.size > 0;
-  $("reset").disabled = F.start === null && !hasDays;
+  $("reset").disabled = (F.start === null && !hasDays) || (S.kind === "match" && M.done);
   if ($("reset").disabled) F.resetOpen = false;
   $("reset").setAttribute("aria-expanded", String(F.resetOpen));
   $("reset-menu").hidden = !F.resetOpen;
   $("reset-range").disabled = F.start === null;
   $("reset-days").disabled = !hasDays;
+}
+function renderFree() {
+  renderPickTools();
   choiceButtons("time-btns", TIMES, (v) => v === F.time, (v) => { F.time = v; }, "aria-checked");
   renderWeekdayButtons();
   choiceButtons("fmt-btns", FMTS, (v) => v === F.fmt, (v) => { F.fmt = v; }, "aria-checked");
@@ -469,18 +475,19 @@ function fillSlotSelects() {
 }
 const matchSlots = () => ({ d: [Number($("slot-d-start").value), Number($("slot-d-end").value)],
   n: [Number($("slot-n-start").value), Number($("slot-n-end").value)] });
-function rangeHint() {
-  return F.start === null
-    ? "開始日をタップし、続けて終了日をタップしてください。月をまたぐときは ‹ › で月を移ってからタップします。"
-    : F.end === null
-      ? "終了日をタップしてください。同じ日をもう一度タップすると1日だけになります。"
-      : "範囲より後の日をタップすると範囲が伸び、前の日をタップすると開始日が移ります。範囲の中の日をタップすると、近い方の端がそこへ動きます。";
+const matchDays = () => spanDays().filter(included);   // 候補日＝（範囲の中の日 ＋ 1日ずつ選んだ日）− 候補にしない日
+function dayRuns(keys) {                     // 続いた日をまとめて書く（例：12/10〜12/12、12/20）
+  const out = []; let a = null, b = null;
+  for (const k of keys) { if (b && dayDiff(b, k) === 1) b = k; else { if (a) out.push(a === b ? mdk(a) : `${mdk(a)}〜${mdk(b)}`); a = b = k; } }
+  if (a) out.push(a === b ? mdk(a) : `${mdk(a)}〜${mdk(b)}`);
+  return out.join("、");
 }
 function matchValid() {
-  if (F.start === null) return "カレンダーで開始日をタップしてください";
-  if (F.end === null) return "終了日をタップしてください（同じ日をもう一度タップすると1日だけ）";
-  if (dayDiff(F.start, F.end) + 1 > M.maxDays) return "期間が長すぎます。短くしてください";
-  if (F.end < iso(S.today)) return "終了日が過ぎています";
+  if (F.start !== null && F.end === null) return "範囲の終了日をタップしてください（同じ日をもう一度タップすると1日だけ）";
+  const days = matchDays();
+  if (!days.length) return "カレンダーで日程を選んでください（範囲か、候補にする日をタップ）";
+  if (days.length > M.maxDays) return `候補日が多すぎます（${M.maxDays}日まで）`;
+  if (days[0] < iso(S.today)) return "過ぎた日は選べません（候補にしない日にしてください）";
   if (!$("match-title").value.trim()) return "タイトルを入れてください";
   if ($("match-self").checked && !$("match-self-name").value.trim()) return "参加者としての名前を入れてください（自分の予定を入れないときは、チェックを外してください）";
   const sl = matchSlots();
@@ -489,11 +496,10 @@ function matchValid() {
   return null;
 }
 function renderMatch() {
-  $("month-hint").textContent = rangeHint();
-  $("reset").disabled = F.start === null || M.done;
-  $("reset-menu").hidden = true;
-  const range = F.start === null ? "日程が未選択"
-    : F.end === null ? `${mdk(F.start)}〜（終了日をタップ）` : `${mdk(F.start)}〜${mdk(F.end)}（${dayDiff(F.start, F.end) + 1}日）`;
+  renderPickTools();
+  const days = matchDays();
+  const range = (days.length ? `候補 ${days.length}日：${dayRuns(days)}` : "日程が未選択")
+    + (F.start !== null && F.end === null ? `\n範囲：${mdk(F.start)}〜（終了日をタップ）` : "");
   const problem = M.done ? null : matchValid();
   $("make-summary").textContent = range + (problem ? `\n${problem}` : "");
   $("make").disabled = !!problem || M.busy || M.done;
@@ -511,7 +517,8 @@ async function makeMatch() {
   M.busy = true;
   render();
   actStatus("作っています…（配色を作るので、30秒ほどかかることがあります）");
-  const req = api("api/match", { session: S.session, first: F.start, last: F.end,
+  const days = matchDays();
+  const req = api("api/match", { session: S.session, days, first: days[0], last: days[days.length - 1],
     title: $("match-title").value, description: $("match-desc").value, slots: matchSlots(), tone: $("match-tone").value,
     self_fill: $("match-self").checked, self_name: $("match-self-name").value });
   if ($("match-self").checked) storeSet(SELF_NAME_KEY, $("match-self-name").value.trim());   // 次からの名前の初期値
@@ -949,17 +956,16 @@ function wire() {
   $("pick-range").addEventListener("click", () => { F.pick = "range"; setStatus(""); render(); });
   $("pick-add").addEventListener("click", () => { F.pick = "add"; setStatus(""); render(); });
   $("pick-skip").addEventListener("click", () => {
-    if (!rangeDone() && F.add.size === 0) { setStatus("先に範囲か、出力する日を選んでください", true); return; }
+    if (!rangeDone() && F.add.size === 0) { setStatus(S.kind === "match" ? "先に範囲か、候補にする日を選んでください" : "先に範囲か、出力する日を選んでください", true); return; }
     F.pick = "skip"; setStatus(""); render();
   });
   // リセット：押すと「範囲」「個別に選んだ日」「すべて」を選べる
   $("reset").addEventListener("click", () => {
-    if (S.kind === "match") { F.start = F.end = null; setStatus("日程をリセットしました"); render(); return; }   // 日程あわせは範囲だけなので、すぐ消す
     F.resetOpen = !F.resetOpen; render();
   });
   const resetDone = (what) => { F.resetOpen = false; setStatus(`${what}をリセットしました`); render(); };
   $("reset-range").addEventListener("click", () => { F.start = F.end = null; pruneSkip(); resetDone("範囲"); });
-  $("reset-days").addEventListener("click", () => { F.add.clear(); F.skip.clear(); resetDone("個別の選択（出力する日・出力しない日）"); });
+  $("reset-days").addEventListener("click", () => { F.add.clear(); F.skip.clear(); resetDone(S.kind === "match" ? "個別の選択（候補にする日・候補にしない日）" : "個別の選択（出力する日・出力しない日）"); });
   $("reset-all").addEventListener("click", () => {
     F.start = F.end = null; F.add.clear(); F.skip.clear(); F.pick = "range"; resetDone("範囲と個別に選んだ日");
   });
@@ -993,7 +999,9 @@ function setupKind() {                      // どの画面か（api/start の m
   const title = date ? "空いている日を調べる" : match ? "日程あわせを作る" : "予定を追加";
   $("title").textContent = title;
   document.title = title;
-  for (const id of ["pick-box", "cond-card", "run-box"]) $(id).hidden = !date;
+  for (const id of ["cond-card", "run-box"]) $(id).hidden = !date;
+  $("pick-box").hidden = !(date || match);   // 日程あわせも、範囲・1日ずつ選ぶ日・選ばない日を切り替えられる（/date と同じ。利用者の指定）
+  if (match) { $("pick-add").textContent = "候補にする日を選ぶ"; $("pick-skip").textContent = "候補にしない日を選ぶ"; }
   $("range-tools").hidden = !(date || match);
   $("reset").textContent = match ? "日程をリセット" : "リセット";
   for (const id of ["match-card", "make-box"]) $(id).hidden = !match;
