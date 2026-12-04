@@ -104,6 +104,13 @@ function renderPicker(box, P, cellFn) {
   box.append(monthGrid(ym, cellFn));
 }
 const todayIso = () => isoOf(new Date());
+/* 候補日の一覧を、続いた日をまとめて書く（例：12/10〜12/12、12/20） */
+function dayRuns(days) {
+  const out = []; let a = null, b = null;
+  for (const k of days) { if (b && daysBetween(dateOf(b), dateOf(k)) === 1) b = k; else { if (a) out.push(a === b ? md(a) : `${md(a)}〜${md(b)}`); a = b = k; } }
+  if (a) out.push(a === b ? md(a) : `${md(a)}〜${md(b)}`);
+  return out.join("、");
+}
 
 /* 範囲のタップ（/date の画面と同じ決まり）：開始日 → 終了日。決まったあとは、後ろをタップで伸ばし、前をタップで開始日を移し、
    中をタップで近い方の端を動かす */
@@ -124,33 +131,80 @@ function initCreate() {
   $("create").hidden = false;
   document.querySelector(".brand").hidden = true;   // 見出しの「あわせ暦」と二重になるので出さない（利用者の指定）
   const now = new Date();
-  const C = { month: new Date(now.getFullYear(), now.getMonth(), 1), start: null, end: null, hol: {} };
-  C.redraw = () => {
-    renderPicker($("cCal"), C, (iso, d, wd) => {
-      const inr = C.start !== null && (C.end === null ? iso === C.start : C.start <= iso && iso <= C.end);
-      const past = iso < todayIso(), today = iso === todayIso();
-      return el("button", { type: "button", disabled: past, "aria-current": today ? "date" : null, class: "pday" + (inr ? " on" : "") + (iso === C.start || iso === C.end ? " edge" : "") + (today ? " today" : "")
-        + (C.hol[iso] || wd === 0 ? " sun" : wd === 6 ? " sat" : "") + (C.hol[iso] ? " hol" : ""), title: C.hol[iso] || "",
-        "aria-pressed": String(inr), "aria-label": md(iso) + (C.hol[iso] ? " " + C.hol[iso] : ""),
-        onclick: () => { tapRange(C, iso); C.redraw(); } }, String(d));
-    });
-    $("cSum").textContent = C.start === null ? "日程が未選択"
-      : C.end === null ? `${md(C.start)}〜（終了日をタップ。同じ日をもう一度で1日だけ）`
-        : `${md(C.start)}〜${md(C.end)}（${daysBetween(dateOf(C.start), dateOf(C.end)) + 1}日）`;
+  // 日程の選び方は /date の画面と同じ（利用者の指定）：「範囲を選ぶ」「候補にする日を選ぶ」（範囲の外の日を1日ずつ足す）
+  // 「候補にしない日を選ぶ」（範囲の中の日を外す）。候補日＝（範囲の中の日 ＋ 1日ずつ選んだ日）− 候補にしない日
+  const C = { month: new Date(now.getFullYear(), now.getMonth(), 1), start: null, end: null, hol: {}, pick: "range", add: new Set(), skip: new Set() };
+  const cStatus = (text, err) => setStatus(text, err, "cStatus");   // 作るボタンの下に出す（利用者の指定）
+  const inR = (k) => C.start !== null && C.end !== null && C.start <= k && k <= C.end;
+  const incl = (k) => (inR(k) || C.add.has(k)) && !C.skip.has(k);
+  const pruneSkip = () => { for (const k of [...C.skip]) if (!inR(k) && !C.add.has(k)) C.skip.delete(k); };
+  const chosen = () => { const s = new Set([...C.add].filter((k) => !C.skip.has(k)));
+    if (C.start !== null && C.end !== null) for (let d = dateOf(C.start); isoOf(d) <= C.end; d = addDays(d, 1)) if (!C.skip.has(isoOf(d))) s.add(isoOf(d));
+    return [...s].sort(); };
+  const tap = (k) => {
+    cStatus("");
+    if (C.pick === "add") {
+      if (C.skip.has(k)) { C.skip.delete(k); if (!inR(k)) C.add.add(k); }   // 候補にしないにしていた日：候補に戻す
+      else if (inR(k)) { cStatus("範囲の中の日は、もう候補日に入っています"); return; }
+      else if (C.add.has(k)) C.add.delete(k); else C.add.add(k);         // もう一度タップで外す
+    } else if (C.pick === "skip") {
+      if (C.skip.has(k)) C.skip.delete(k);                               // もう一度タップで戻す
+      else if (inR(k)) C.skip.add(k);
+      else if (C.add.has(k)) C.add.delete(k);                            // 範囲の外で1日ずつ選んだ日は、選んだのを取り消す
+      else { cStatus("候補日ではありません。色の付いた日をタップしてください", true); return; }
+    } else tapRange(C, k);
+    pruneSkip(); C.redraw();
   };
+  const HINT = {
+    range: () => (C.start === null ? "開始日をタップし、続けて終了日をタップしてください。月をまたぐときは ‹ › で月を移ってからタップします。"
+      : C.end === null ? "終了日をタップしてください。同じ日をもう一度タップすると1日だけになります。"
+        : "範囲より後の日をタップすると範囲が伸び、前の日をタップすると開始日が移ります。範囲の中の日をタップすると、近い方の端がそこへ動きます。"),
+    add: () => "候補にしたい日を1日ずつタップしてください（範囲の外でも選べます）。もう一度タップすると外れます。",
+    skip: () => "候補にしない日をタップしてください。もう一度タップすると戻ります。",
+  };
+  C.redraw = () => {
+    for (const b of $("cPick").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.pick === C.pick));
+    $("cNote").textContent = HINT[C.pick]();
+    renderPicker($("cCal"), C, (iso, d, wd) => {
+      const pending = C.end === null && iso === C.start, on = incl(iso) || pending, added = C.add.has(iso) && !inR(iso) && !C.skip.has(iso);
+      const past = iso < todayIso(), today = iso === todayIso();
+      const st = C.skip.has(iso) ? " rm" : on ? " on" : "";   // 1日ずつ足した日も、範囲の中の候補日と同じ色（濃い色は範囲の両端だけ）
+      return el("button", { type: "button", disabled: past, "aria-current": today ? "date" : null, class: "pday" + st + (iso === C.start || iso === C.end ? " edge" : "") + (today ? " today" : "")
+        + (C.hol[iso] || wd === 0 ? " sun" : wd === 6 ? " sat" : "") + (C.hol[iso] ? " hol" : ""), title: C.hol[iso] || "",
+        "aria-pressed": String(on), "aria-label": md(iso) + (C.hol[iso] ? " " + C.hol[iso] : "") + (C.skip.has(iso) ? "（候補にしない）" : added ? "（1日ずつ選んだ候補日）" : on ? "（候補日）" : ""),
+        onclick: () => tap(iso) }, String(d));
+    });
+    const days = chosen();
+    $("cSum").textContent = (days.length ? `候補 ${days.length}日：${dayRuns(days)}` : "日程が未選択")
+      + (C.start !== null && C.end === null ? `\n範囲：${md(C.start)}〜（終了日をタップ。同じ日をもう一度で1日だけ）` : "");
+    $("cReset").hidden = C.start === null && !C.add.size && !C.skip.size;
+  };
+  for (const b of $("cPick").querySelectorAll("button")) b.addEventListener("click", () => {
+    if (b.dataset.pick === "skip" && !chosen().length) { cStatus("先に範囲か、候補にする日を選んでください", true); return; }
+    C.pick = b.dataset.pick; cStatus(""); C.redraw();
+  });
+  for (const b of $("cReset").querySelectorAll("button")) b.addEventListener("click", () => {
+    const what = b.dataset.reset;
+    if (what !== "days") { C.start = C.end = null; }
+    if (what !== "range") { C.add.clear(); C.skip.clear(); }
+    if (what === "all") C.pick = "range";
+    pruneSkip(); C.redraw(); cStatus(`${{ range: "範囲", days: "1日ずつ選んだ日", all: "選んだ日程" }[what]}を消しました`);
+  });
   C.redraw();
   // 祝日の色（読めなくても作るのには困らないので、失敗は黙って無視する）
   fetch("/m/api/holidays").then((r) => r.json()).then((j) => { if (j && j.holidays) { C.hol = j.holidays; C.redraw(); } }).catch(() => {});
   const getSlots = slotPicker($("cSlots"), { d: [600, 1080], n: [1260, 1440] });   // 初期値：昼 10〜18時、夜 21〜24時
-  const cStatus = (text, err) => setStatus(text, err, "cStatus");   // 作るボタンの下に出す（利用者の指定）
   $("createForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (C.start === null || C.end === null) { cStatus("カレンダーで開始日と終了日をタップしてください", true); return; }
+    const days = chosen();
+    if (C.start !== null && C.end === null) { cStatus("範囲の終了日をタップしてください（同じ日をもう一度タップすると1日だけ）", true); return; }
+    if (!days.length) { cStatus("カレンダーで日程を選んでください", true); return; }
+    if (days.length > 120) { cStatus("候補日が多すぎます（120日まで）", true); return; }
     const btn = $("cGo"); btn.disabled = true; cStatus("配色を作っています…（30秒ほどかかることがあります）");
     try {
       const sl = getSlots();
       if (sl.d[0] >= sl.d[1] || sl.n[0] >= sl.n[1]) { cStatus("時間帯の終わりは、始まりより後にしてください", true); btn.disabled = false; return; }
-      const d = await api("/m/api/create", { title: $("cTitle").value, description: $("cDesc").value, first: C.start, last: C.end, slots: sl, tone: $("cTone").value });
+      const d = await api("/m/api/create", { title: $("cTitle").value, description: $("cDesc").value, days, first: days[0], last: days[days.length - 1], slots: sl, tone: $("cTone").value });
       saveKeys(d.id, { people: {}, admin: d.admin });
       location.href = `/m/${d.id}`;
     } catch (e) { cStatus(e.message, true); btn.disabled = false; }
@@ -333,7 +387,16 @@ function busyMark(ivs, slot, nextIvs) {
   return "o";
 }
 const nextIso = (iso) => isoOf(addDays(dateOf(iso), 1));
-function autoMark(p, iso, slot) { return p.mode === "detail" && p.busy_set ? busyMark(p.busy[iso], slot, p.busy[nextIso(iso)]) : null; }
+/* サーバーの resolve_mark と同じ。予定を読み込んでいない日（あとから足した候補日。busy_days に無い日）は、
+   予定と重なる枠だけ ✕ にし、ほかは未入力（null）にする */
+function autoMark(p, iso, slot) {
+  if (!(p.mode === "detail" && p.busy_set)) return null;
+  const m = busyMark(p.busy[iso], slot, p.busy[nextIso(iso)]);
+  return p.busy_days && !p.busy_days.includes(iso) && m !== "x" ? null : m;
+}
+/* 予定を保存するときに一緒に送る、読み込んだ候補日の記録。読み込んだとき（shareImport）だけ今の候補日にし、
+   予定を1つ消す・手で足す・すべて消す・元に戻すでは前の記録をそのまま送る（読み込んでいない日を読み込んだことにしない） */
+const keepBusyDays = (p) => (p.busy_days ? p.busy_days.slice() : null);
 /* 予定を受け取る日：候補日と、その翌日（夜が 24時を越えるときの未明の分） */
 const busyDays = () => [...new Set(S.data.event.days.flatMap((iso) => [iso, nextIso(iso)]))].sort();
 function resolveMark(p, iso, slot) { return (p.marks[iso] || {})[slot] || autoMark(p, iso, slot); }
@@ -980,7 +1043,7 @@ function detailPanel(p) {
   // 予定を1つ消した直後は「元に戻す」を出す（確認の窓は、何件も消すときに煩わしいので出さない）
   if (S.undo && S.undo.pid === p.id) shared.append(el("div", { class: "row undo", role: "status" },
     el("span", { text: `${S.undo.text} を消しました` }),
-    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveNow({ busy: u.busy }); } })));
+    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveNow({ busy: u.busy, busy_days: keepBusyDays(p) }); } })));
   if (keys.length) {
     const ul = el("ul", { class: "ivs" });
     const span = (s, e) => (s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}`);
@@ -989,7 +1052,7 @@ function detailPanel(p) {
       el("button", { type: "button", class: "small del", "aria-label": `${md(iso)} ${span(s, e)} の予定を消す`, text: "✕", onclick: () => {
         const b = JSON.parse(JSON.stringify(p.busy)); b[iso].splice(i, 1); if (!b[iso].length) delete b[iso];
         S.undoNext = { pid: p.id, busy: JSON.parse(JSON.stringify(p.busy)), text: `${md(iso)} ${span(s, e)}` };
-        saveNow({ busy: b }); } }),
+        saveNow({ busy: b, busy_days: keepBusyDays(p) }); } }),
       el("span", { class: "d", text: md(iso) }),
       el("span", { text: s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}` }))));
     shared.append(ul);
@@ -1005,9 +1068,9 @@ function detailPanel(p) {
       let iv;
       if (allDay.checked) iv = [0, 1440];
       else { const s = toMin(sIn.value || "0:0"); let e = toMin(eIn.value || "0:0"); if (e === 0) e = 1440; if (!(e > s)) { setStatus("終了は開始より後にしてください（日をまたぐ予定は2つに分けてください）", true, "dStatus"); return; } iv = [s, e]; }
-      saveNow({ busy: unionBusy(p.busy, { [dSel.value]: [iv] }) });
+      saveNow({ busy: unionBusy(p.busy, { [dSel.value]: [iv] }), busy_days: keepBusyDays(p) });
     } })));
-  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveNow({ busy: {} }); } })));
+  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveNow({ busy: {}, busy_days: keepBusyDays(p) }); } })));
   box.append(shared);
   return box;
 }
@@ -1052,7 +1115,7 @@ function shareImport(p, busy, tent) {
   S.pending = null;
   const t = applyTentative(p, busy, tent);
   if (t.n) { p.marks = t.marks; p.fixed = t.fixed; S.unsaved = true; }   // 印も一緒に送る（saveNow はまだ保存していない変更をまとめて送る）
-  saveNow({ busy });
+  saveNow({ busy, busy_days: S.data.event.days.slice() });   // 読み込んだ予定は、今の候補日全部の分
 }
 
 /* ---------- 入力の書き出し（ほかの日程あわせの「インポート」で読める形） ---------- */

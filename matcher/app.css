@@ -413,3 +413,5 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 .seg input:checked + span { grid-template-columns: auto 1fr; column-gap: 0; }
 .seg input:checked + span small { grid-column: 1 / -1; }
 .seg input:checked + span::before { margin-right: 4px; }
+/* 作るページの日程の選び方（範囲・候補にする日・候補にしない日）。雰囲気の切り替えと同じ形 */
+.pickseg button { flex: 1 1 auto; justify-content: center; }

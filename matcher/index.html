@@ -38,9 +38,18 @@
       <label class="field"><span>概要</span>
         <textarea id="cDesc" rows="3" placeholder="例：推定4時間／ボイスセッション"></textarea></label>
       <div class="field"><span>日程</span>
-        <p class="note">開始日をタップし、続けて終了日をタップしてください。</p>
+        <div class="tone pickseg" id="cPick" role="radiogroup" aria-label="タップしたときの働き">
+          <button type="button" role="radio" data-pick="range" aria-checked="true">範囲を選ぶ</button>
+          <button type="button" role="radio" data-pick="add" aria-checked="false">候補にする日を選ぶ</button>
+          <button type="button" role="radio" data-pick="skip" aria-checked="false">候補にしない日を選ぶ</button>
+        </div>
+        <p class="note" id="cNote"></p>
         <div id="cCal" class="picker"></div>
         <p class="pick-sum" id="cSum"></p>
+        <div class="row" id="cReset" hidden><span class="note">消す：</span>
+          <button type="button" class="small" data-reset="range">範囲</button>
+          <button type="button" class="small" data-reset="days">1日ずつ選んだ日</button>
+          <button type="button" class="small" data-reset="all">すべて</button></div>
       </div>
       <div class="field"><span>昼と夜の時間帯</span><div id="cSlots" class="slots"></div></div>
       <label class="field"><span>雰囲気</span><select id="cTone"><option value="auto">おまかせ（配色のまま）</option><option value="light">明るめ</option><option value="dark">暗め</option></select></label>

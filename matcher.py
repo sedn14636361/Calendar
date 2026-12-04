@@ -161,6 +161,35 @@ def check_period(first, last, today=None):
         raise MatcherError("開始日は2年以内にしてください")
 
 
+def check_days(days, today=None):
+    """作るときに選んだ候補日（とびとびでよい）を確かめ、"YYYY-MM-DD" の昇順の一覧にする。誤りがあれば MatcherError。
+    決まりは、あとから候補日を足すときと同じ（今日より前と2年より先は選べない。MAX_DAYS 日まで。少なくとも1日）"""
+    today = today or today_jst()
+    if not isinstance(days, list) or not days:
+        raise MatcherError("日程を選んでください")
+    out = set()
+    for s_ in days:
+        d = parse_iso_day(s_)
+        if d is None:
+            raise MatcherError("日付の形が正しくありません")
+        if d < today:
+            raise MatcherError("過ぎた日は選べません")
+        if d > today + timedelta(days=730):
+            raise MatcherError("2年より先の日は選べません")
+        out.add(d.isoformat())
+    if len(out) > MAX_DAYS:
+        raise MatcherError(f"候補日が多すぎます（{MAX_DAYS}日まで）")
+    return sorted(out)
+
+
+def days_text(event):
+    """期間の書き方。とびとびの候補日なら日数も付ける（例：12/10〜12/24（候補 8日））"""
+    days = period_days(event)
+    first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+    text = f"{first.month}/{first.day}〜{last.month}/{last.day}"
+    return text if (last - first).days + 1 == len(days) else f"{text}（候補 {len(days)}日）"
+
+
 def busy_from_google_events(events, first, last):
     """Google カレンダーの予定から、日ごとの予定の時刻（0時からの分の区間）を作る。
     first〜last と、last の翌日（夜が 24時を越えるときの未明の分）が対象。予定の名前は使わない。
@@ -612,7 +641,11 @@ def resolve_mark(person, day, slot, ranges=None):
         return m
     if person.get("mode") == "detail" and person.get("busy_set"):
         busy = person.get("busy", {})
-        return busy_mark(busy.get(day, []), slot, ranges, busy.get(next_day(day), []))
+        m = busy_mark(busy.get(day, []), slot, ranges, busy.get(next_day(day), []))
+        covered = person.get("busy_days")             # 記録の無い前のデータは、今までどおり全部の日を読み込んだものとして扱う
+        if covered is not None and day not in covered and m != "x":
+            return None                               # 予定を読み込んでいない日：予定と重なる枠（✕）だけ分かる
+        return m
     return None
 
 
@@ -822,7 +855,7 @@ class Store:
         return {"row": row, "data": data}
 
     # --- 調整 ---
-    def create_event(self, title, first, last, palette, now=None, description="", slots=None, tone="auto", holidays=None):
+    def create_event(self, title, first, last, palette, now=None, description="", slots=None, tone="auto", holidays=None, days=None):
         with self.lock:
             self._require()
             eid = secrets.token_urlsafe(9)
@@ -834,6 +867,8 @@ class Store:
                     "first": first.isoformat(), "last": last.isoformat(),
                     "palette": palette, "admin": _hash_key(admin),
                     "created": (now or datetime.now(JST)).isoformat(timespec="seconds")}
+            if days:                                   # とびとびの候補日（作るときに1日ずつ選んだ日を含む）
+                data["days"] = list(days)
             data["holidays"] = holidays_for(period_days(data), holidays or {})
             self.events[eid] = self._write(None, "e:" + eid, data)
             self.people[eid] = {}
@@ -1041,6 +1076,17 @@ def validate_changes(event, body):
                 clean[day] = merged
         out["busy"] = clean
         out["busy_set"] = True
+        # どの候補日の分の予定を読み込んだか（busy_days）。読み込んでいない日（あとから足した候補日）は、
+        # 予定と重なる枠だけ ✕ にし、ほかは未入力にする（○ にしない。利用者の指定）。
+        # 今の画面は、読み込んだときはその時点の候補日を、予定を1つ消す・手で足すなどのときは前の記録をそのまま送る。
+        # 記録が付いていないのは前の版の画面からの読み込みなので、その時点の候補日を読み込んだものとして扱う
+        if "busy_days" not in body:
+            out["busy_days"] = sorted(days)
+    if "busy_days" in body and body["busy_days"] is not None:
+        bd = body["busy_days"]
+        if not isinstance(bd, list) or any(not isinstance(x, str) for x in bd):
+            raise MatcherError("予定の形が正しくありません")
+        out["busy_days"] = sorted(set(bd) & days)
     if "fixed" in body:                                # プルダウンで個別に選んだ枠（まとめて選択で変えない）
         fixed = body["fixed"]
         if not isinstance(fixed, dict):
@@ -1107,7 +1153,8 @@ def public_view(event, people, viewer_admin=False):
         "people": [{"id": p["id"], "name": p["name"], "mode": p["mode"], "color": p.get("color"), "memo": p.get("memo", ""),
                     "marks": p.get("marks", {}), "fixed": p.get("fixed", {}),
                     "busy": p.get("busy", {}) if p["mode"] == "detail" else {},
-                    "busy_set": bool(p.get("busy_set")), "updated": p.get("updated")} for p in people],
+                    "busy_set": bool(p.get("busy_set")), "busy_days": p.get("busy_days") if p["mode"] == "detail" else None,
+                    "updated": p.get("updated")} for p in people],
         "tally": table, "best": best_slots(event, table), "admin": bool(viewer_admin),
         "slots": {s: list(r) for s, r in slot_ranges(event).items()},
     }
@@ -1287,14 +1334,21 @@ class Matcher:
         return self.store is not None
 
     # --- 作る（Web とスラッシュコマンドの共用） ---
-    def create(self, title, first, last, who="?", today=None, description="", slots=None, tone="auto"):
+    def create(self, title, first, last, who="?", today=None, description="", slots=None, tone="auto", days=None):
+        """days を渡すと、その日だけを候補日にする（とびとびでよい）。渡さなければ first〜last の毎日（前の版の画面から作るとき）"""
         if not self.enabled:
             raise MatcherError("この機能の準備ができていません（MATCHER_SHEET_ID が未設定）", 503)
         title = clean_text(title, MAX_TITLE, "タイトル")
         description = clean_memo(description, MAX_DESC, "概要")
         slots = clean_slots(slots) if slots is not None else None
         tone = clean_tone(tone)
-        check_period(first, last, today)
+        if days is not None:
+            days = check_days(days, today)
+            first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+            if (last - first).days + 1 == len(days):
+                days = None                            # 続いた日だけなら、今までどおり first〜last で持つ
+        else:
+            check_period(first, last, today)
         self.store._require()
         if not self.limiter.allow("create_ip", who, *LIMITS["create_ip"]):
             raise MatcherError("短い時間に作りすぎです。しばらく待ってからもう一度試してください", 429)
@@ -1303,8 +1357,8 @@ class Matcher:
         palette = make_palette(title, self.use_ai)    # 時間がかかるので、保存先の鍵（lock）の外で作る
         holidays, src = fetch_holidays() if self.fetch_holidays else (BUNDLED_HOLIDAYS, "bundled")
         event, admin = self.store.create_event(title, first, last, palette, description=description, slots=slots, tone=tone,
-                                               holidays=holidays)
-        _log(f"調整を作りました（{(last - first).days + 1}日、配色：{palette['source']}）")
+                                               holidays=holidays, days=days)
+        _log(f"調整を作りました（{len(period_days(event))}日、配色：{palette['source']}）")
         return event, admin
 
     def add_creator(self, eid, name, busy):
@@ -1312,7 +1366,8 @@ class Matcher:
         busy は日ごとの予定の時刻（分）だけ。予定の名前は受け取らない"""
         event, _ = self.store.get(eid)
         name = clean_text(name, MAX_NAME, "名前")
-        changes = validate_changes(event, {"name": name, "mode": "detail", "busy": busy})
+        # ブラウザで読み込んだ人と同じ処理：読み込んだ候補日（作ったときの候補日全部）も一緒に記録する
+        changes = validate_changes(event, {"name": name, "mode": "detail", "busy": busy, "busy_days": period_days(event)})
         person, key = self.store.join(eid, name, "detail")
         self.store.save(eid, person["id"], key, changes)
         _log(f"作った人の予定を入れました（予定のある日 {len(changes['busy'])} 日）")
@@ -1413,7 +1468,7 @@ class Matcher:
                 base = self._base_url(headers)
                 first, last = date.fromisoformat(event["first"]), date.fromisoformat(event["last"])
                 # 期間と人数を先に、概要をあとに。Discord は説明を 350 バイト（20行）で切るので、収まるように切る
-                desc = f"{first.month}/{first.day}〜{last.month}/{last.day} の日程あわせ（{len(people)}人が入力）"
+                desc = f"{days_text(event)} の日程あわせ（{len(people)}人が入力）"
                 if event.get("description"):
                     desc = fit_bytes(desc + "\n" + event["description"].replace("\n", " "), PREVIEW_DESC_BYTES)
                 og = "\n".join([
@@ -1438,7 +1493,8 @@ class Matcher:
         if action == "create":
             event, admin = self.create(body.get("title"), parse_iso_day(body.get("first")),
                                        parse_iso_day(body.get("last")), who=ip, description=body.get("description"),
-                                       slots=body.get("slots"), tone=body.get("tone") or "auto")
+                                       slots=body.get("slots"), tone=body.get("tone") or "auto",
+                                       days=body["days"] if "days" in body else None)
             return {"ok": True, "id": event["id"], "admin": admin}
         m = re.fullmatch(r"event/([A-Za-z0-9_-]{6,32})/(view|join|save|delete|remove|edit)", action)
         if not m or not self.enabled:
