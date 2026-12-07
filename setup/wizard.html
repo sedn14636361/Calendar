@@ -95,6 +95,8 @@ input[type=text],input[type=password],textarea{
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
 }
 textarea{min-height:110px; resize:vertical; line-height:1.5}
+label.check{display:flex; align-items:center; gap:6px; font-weight:400}
+label.check input{width:auto; margin:0}
 input:focus,textarea:focus{outline:2px solid var(--accent); outline-offset:1px}
 .reveal{
   background:none; border:0; color:var(--accent); font-size:.8rem;
@@ -117,10 +119,11 @@ button.ghost{border-color:var(--line); color:var(--muted)}
 .res.ok{border-left-color:var(--ok); background:var(--ok-bg)}
 .res.ng{border-left-color:var(--ng); background:var(--ng-bg)}
 .res.unknown{border-left-color:var(--warn); background:var(--warn-bg)}
+.res.caution{border-left-color:var(--warn); background:var(--warn-bg)}
 .res.skip{border-left-color:var(--skip); background:var(--skip-bg)}
 .res .t{font-weight:600}
 .res.ok .t{color:var(--ok)} .res.ng .t{color:var(--ng)}
-.res.unknown .t{color:var(--warn)} .res.skip .t{color:var(--skip)}
+.res.unknown .t{color:var(--warn)} .res.caution .t{color:var(--warn)} .res.skip .t{color:var(--skip)}
 .res .d{white-space:pre-wrap; color:var(--muted); margin-top:3px; font-size:.86rem}
 .res .fixes{margin:8px 0 0; padding-left:1.15em}
 .res .fixes li{margin-bottom:5px}
@@ -208,7 +211,10 @@ const LIVE = !KEY.startsWith("__SETUP");
 const V = {
   DISCORD_BOT_TOKEN: "", CHANNEL_ID: "",
   CALENDAR_ID: "", SERVICE_ACCOUNT_JSON: "",
+  /* 任意の機能。空なら設定ファイルにも書かない */
+  MATCHER_SHEET_ID: "", DISCORD_CLIENT_SECRET: "", PUBLIC_URL: "", SLASH_COMMANDS: "",
 };
+const REQUIRED_NAMES = ["DISCORD_BOT_TOKEN","CHANNEL_ID","CALENDAR_ID","SERVICE_ACCOUNT_JSON"];
 const PROGRESS_KEY = "calbot_wizard_step";
 
 let current = 0;
@@ -229,6 +235,8 @@ function recordCheck(i, state){
 /* ===== 結果の形。サーバー側 setup_checks.py と同じ構造にそろえる ===== */
 const R = {
   ok:(t,d)=>({status:"ok",title:t,detail:d||"",fixes:[]}),
+  /* 動くが知っておくべきことがある（使えない機能・強すぎる権限）。先へは進める */
+  caution:(t,d,f)=>({status:"caution",title:t,detail:d||"",fixes:f||[]}),
   ng:(t,d,f)=>({status:"ng",title:t,detail:d||"",fixes:f||[]}),
   warn:(t,d,f)=>({status:"unknown",title:t,detail:d||"",fixes:f||[]}),
   skip:(t,d)=>({status:"skip",title:t,detail:d||"",fixes:[]}),
@@ -400,6 +408,52 @@ const LOCAL = {
   },
 };
 
+/* --- 任意の機能。setup_checks.py の check_*_shape と同じ規則 --- */
+Object.assign(LOCAL, {
+  sheetId(text){
+    const t = (text||"").trim();
+    if(!t) return R.skip("MATCHER_SHEET_ID は未設定です",
+      `あわせ暦（/match・/m）を使わないなら不要です（${GUIDE} 16章）`);
+    const m = t.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]+)/);
+    if(m) return R.ng("スプレッドシートのアドレスが丸ごと貼られています", `ID の部分: ${m[1]}`,
+      [`アドレスの \`/d/\` と \`/edit\` の間（上の「ID の部分」）だけを貼ってください（${GUIDE} 16章）`]);
+    if(!/^[A-Za-z0-9_-]+$/.test(t)) return R.ng("スプレッドシートの ID として使えない文字が入っています",
+      "ID は英数字と `-`・`_` だけでできています。",
+      [`アドレス \`https://docs.google.com/spreadsheets/d/【ここ】/edit\` の【ここ】だけを貼ってください（${GUIDE} 16章）`]);
+    return R.ok("形式に問題はありません",
+      LIVE ? "" : "※ このスプレッドシートが読めるか（共有できているか）は、このモードでは確認できません");
+  },
+  clientSecret(text){
+    const t = text || "";
+    if(!t.trim()) return R.skip("DISCORD_CLIENT_SECRET は未設定です",
+      `/add・/date はカレンダー画面ではなく設定パネルを出します（${GUIDE} 16章）`);
+    if(t !== t.trim() || /\s/.test(t)) return R.ng("空白または改行が混入しています", "",
+      ["Developer Portal → OAuth2 →「Client Secret」の値を、余計な文字を入れずに貼り直してください"]);
+    if((t.match(/\./g) || []).length >= 2) return R.ng("ボットのトークンを貼っているようです",
+      "トークン（点で3つに区切られた値）と Client Secret は別の値です。",
+      [`Developer Portal の左メニュー「OAuth2」にある「Client Secret」を貼ってください（${GUIDE} 16章）`]);
+    return R.ok("形式に問題はありません",
+      "値が正しいかは、ボットを起動したあと Render のログに"
+      + "「カレンダー画面（アクティビティ）を使えます」と出るかで確かめます。\n"
+      + `Developer Portal の Activities の設定（URL Mappings など）も必要です（${GUIDE} 16章）`);
+  },
+  publicUrl(text){
+    const t = (text||"").trim();
+    if(!t) return R.skip("PUBLIC_URL は未設定です",
+      "Render で動かすなら不要です（Render がアドレスを教えてくれます）");
+    if(!/^https?:\/\/[^\/\s]+/.test(t)) return R.ng("アドレスの形になっていません", `入力値: ${t}`,
+      ["`https://` から始まるボットの Web のアドレスを入れてください（例: `https://example.onrender.com`）"]);
+    if(t.startsWith("http://")) return R.caution("https ではありません",
+      "Discord に貼ったリンクを開くとき、http のアドレスは警告が出ることがあります。",
+      ["https で開けるアドレスがあれば、そちらを入れてください"]);
+    const path = t.replace(/^https:\/\/[^\/]+/, "");
+    if(path !== "" && path !== "/") return R.caution("アドレスに後ろの部分（パス）が付いています",
+      `「${path}」の部分は付けずに、ドメインまでを入れるのが普通です。`,
+      ["例: `https://example.onrender.com`（末尾の `/m` などは付けない）"]);
+    return R.ok("形式に問題はありません");
+  },
+});
+
 function splitCalendarIds(text){
   const out = [];
   String(text||"").split(/[,\n]/).forEach(s => {
@@ -422,10 +476,19 @@ function buildEnvText(){
   });
   let sa = (V.SERVICE_ACCOUNT_JSON || "").trim();
   try{ sa = JSON.stringify(JSON.parse(sa)); }catch(e){}   /* 壊れていてもそのまま出す */
-  lines.push("SERVICE_ACCOUNT_JSON=" + sa, "",
+  lines.push("SERVICE_ACCOUNT_JSON=" + sa);
+  /* 任意の機能。入力したものだけを書く（空の行を Render に入れると「設定した」扱いになるため） */
+  const opt = ["MATCHER_SHEET_ID","DISCORD_CLIENT_SECRET","PUBLIC_URL","SLASH_COMMANDS"]
+    .filter(n => (V[n] || "").trim());
+  if(opt.length){
+    lines.push("", "# --- 任意の機能（入力したものだけ）---");
+    opt.forEach(n => lines.push(n + "=" + V[n].trim()));
+  }
+  lines.push("",
     "# --- ローカルで動作確認するとき（1行として実行）---",
     '# DISCORD_BOT_TOKEN="..." CHANNEL_ID="..." CALENDAR_ID="..." \\',
     '#   SERVICE_ACCOUNT_JSON="$(cat service_account.json)" \\',
+    "#   （任意の機能の値も、同じように 名前=\"値\" を並べて付け足す）\\",
     "#   SSL_CERT_FILE=$(python3 -m certifi) python3 Calendar.py");
   return lines.join("\n") + "\n";
 }
@@ -454,7 +517,7 @@ function resultEl(res, stepLabel){
   const d = document.createElement("div");
   d.className = "res " + (res.status || "skip");
   const label = stepLabel ? `<span class="step">${esc(stepLabel)}</span>` : "";
-  const mark = {ok:"OK", ng:"要対応", unknown:"判定不能", skip:"未検証"}[res.status] || "";
+  const mark = {ok:"OK", caution:"注意", ng:"要対応", unknown:"判定不能", skip:"未検証"}[res.status] || "";
   let h = `${label}<span class="t">${mark}　${esc(res.title || "")}</span>`;
   if(res.detail) h += `<div class="d">${esc(res.detail)}</div>`;
   if(res.fixes && res.fixes.length){
@@ -473,11 +536,12 @@ function show(where, items){
   box.innerHTML = "";
   items.forEach(([res, label]) => box.appendChild(resultEl(res, label)));
 }
-/* ステップの状態。"fail"=要対応あり / "warn"=判定不能あり / "done"=すべてOK / null=未検証のみ */
+/* ステップの状態。"fail"=要対応あり / "warn"=判定不能あり / "done"=すべてOK / null=未検証のみ
+   「注意」は先へ進めてよいものなので OK と同じに数える（内容は画面に残る） */
 function worst(list){
   if(list.some(r => r.status === "ng")) return "fail";
   if(list.some(r => r.status === "unknown")) return "warn";
-  if(list.every(r => r.status === "ok")) return "done";
+  if(list.every(r => r.status === "ok" || r.status === "caution")) return "done";
   return null;
 }
 /* 「次へ」を出してよいか。
@@ -579,6 +643,7 @@ const STEPS = [
         <li>ボットをサーバーに招待し、表示先チャンネルを決める</li>
         <li>Googleでサービスアカウントを作り、鍵を発行する</li>
         <li>カレンダーをそのサービスアカウントに共有する</li>
+        <li>（任意）日程あわせ・カレンダー画面など、追加の機能の値を入れる</li>
         <li>GitHub に自分用のリポジトリを用意する</li>
         <li>出力された設定値を Render に貼り、ボットを起動する</li>
         <li>UptimeRobot でボットのスリープを防ぐ</li>
@@ -693,7 +758,7 @@ const STEPS = [
       <ol class="todo">
         <li>「OAuth2」→「URL Generator」で SCOPES に <code>bot</code> と <code>applications.commands</code>、
             BOT PERMISSIONS に <code>Send Messages</code> をチェック
-            （<code>applications.commands</code> は <code>/date</code>・<code>/add</code>・<code>/purge</code> を使うためのもの。下の画像はこれを付ける前のものです）。
+            （<code>applications.commands</code> は <code>/date</code>・<code>/add</code>・<code>/match</code>・<code>/purge</code> を使うためのもの。下の画像はこれを付ける前のものです）。
             メッセージの一括削除（<code>/purge</code>）も使うなら、<code>Manage Messages</code> と <code>Read Message History</code> にもチェック</li>
         <li>生成されたURLをブラウザで開き、自分のサーバーを選んで招待</li>
         <li>Discordアプリの設定 →「詳細設定」→「開発者モード」を ON</li>
@@ -763,7 +828,7 @@ const STEPS = [
   {
     id:"key", chip:"4. 鍵JSON",
     title:"Googleのサービスアカウントと鍵を作る",
-    why:"ボット専用のGoogleアカウントで、カレンダーの予定を読み取ります（add コマンドを使うときは予定の追加も行います）。",
+    why:"ボット専用のGoogleアカウントで、カレンダーの予定を読み取ります（/add を使うときは予定の追加も行います）。日程あわせ（あわせ暦）を使うときは、同じ鍵でスプレッドシートにも保存します。",
     body:`
       <ol class="todo">
         <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> を開き、上部のプロジェクト名を押して「新しいプロジェクト」</li>
@@ -852,14 +917,90 @@ const STEPS = [
     },
     onEnter: () => {
       document.getElementById("calNote").innerHTML = LIVE
-        ? "検証が通ると<b>カレンダー名</b>が表示されます。意図したカレンダーかどうか、名前で必ず確認してください。"
+        ? "検証が通ると<b>カレンダー名</b>と<b>ボットの権限</b>が表示されます。意図したカレンダーかどうか、名前で必ず確認してください。"
+          + "権限が「予定の表示」のままだと、<code>/add</code> で予定を追加できないことを「注意」で知らせます。"
         : "共有ができているかどうかは、このモードでは確認できません。"
           + "共有漏れは「エラーが出ないのに予定が見えない」原因の筆頭なので、"
-          + "手順2を行ったか特に注意してください。";
+          + "手順2を行ったか特に注意してください。"
+          + "権限を「すべての予定の詳細の変更や表示ができます」にしたかも確認してください（「予定の表示」では <code>/add</code> が使えません）。";
     },
   },
   {
-    id:"final", chip:"6. 総合確認", title:"すべてを通しで確かめる",
+    id:"options", chip:"6. 任意の機能", title:"追加の機能を使えるようにする（任意）",
+    why:"どれも使わなければ、空のまま「この内容で確かめる」を押して先へ進んで構いません。あとから Render の Environment に足すこともできます。",
+    body:`
+      <h3>日程あわせのページ（あわせ暦：<code>/match</code>・<code>/m</code>）</h3>
+      <ol class="todo">
+        <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> で「4. 鍵JSON」と同じプロジェクトを選び、
+            上部の検索欄で「google sheets」を検索して <b>Google Sheets API</b> を「有効にする」</li>
+        <li><a href="https://sheets.google.com/" target="_blank" rel="noopener noreferrer">Google スプレッドシート</a> で新しいスプレッドシートを作る（名前は自由）</li>
+        <li>右上の「共有」で、鍵JSONの <code>client_email</code> を<b>「編集者」</b>として追加する</li>
+        <li>アドレス <code>https://docs.google.com/spreadsheets/d/【ここ】/edit</code> の【ここ】をコピーする</li>
+      </ol>
+      <label>MATCHER_SHEET_ID <span class="hint">使わないなら空のまま</span></label>
+      <input type="text" id="in_sheet" autocomplete="off" spellcheck="false">
+      <div id="sheetEmail"></div>
+
+      <h3>Discord の中のカレンダー画面（<code>/add</code>・<code>/date</code>）</h3>
+      <ol class="todo">
+        <li><a href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Developer Portal</a> でボットのアプリを開き、左メニュー「OAuth2」の <b>Client Secret</b> をコピーする（「Reset Secret」で表示）</li>
+        <li>Activities の設定（URL Mappings・Enable Activities など）は、Render のアドレスが決まってから行います（${GUIDE} 16章）</li>
+      </ol>
+      <label>DISCORD_CLIENT_SECRET <span class="hint">使わないなら空のまま。ボットのトークンとは別の値です</span></label>
+      <input type="password" id="in_secret" autocomplete="off" spellcheck="false">
+      <button class="reveal" type="button" data-for="in_secret">表示する</button>
+
+      <h3>ボットの Web のアドレス</h3>
+      <label>PUBLIC_URL <span class="hint">Render で動かすなら空のまま（Render がアドレスを教えてくれます）。それ以外で動かすときだけ入れる</span></label>
+      <input type="text" id="in_url" autocomplete="off" spellcheck="false" placeholder="https://example.onrender.com">
+
+      <h3>スラッシュコマンド</h3>
+      <label class="check"><input type="checkbox" id="in_noslash">
+        スラッシュコマンド（<code>/date</code>・<code>/add</code>・<code>/match</code>・<code>/purge</code>）を使わない（<code>SLASH_COMMANDS=off</code>）</label>
+      <div class="note">ふつうはチェックしません。チェックすると、Discord に登録済みのスラッシュコマンドを消して動きます（文字のコマンドはそのまま使えます）。</div>
+      <div class="results" id="r_opt"></div>`,
+    verify: async () => {
+      V.MATCHER_SHEET_ID = document.getElementById("in_sheet").value;
+      V.DISCORD_CLIENT_SECRET = document.getElementById("in_secret").value;
+      V.PUBLIC_URL = document.getElementById("in_url").value;
+      V.SLASH_COMMANDS = document.getElementById("in_noslash").checked ? "off" : "";
+
+      let sheet = LOCAL.sheetId(V.MATCHER_SHEET_ID);
+      if(LIVE && sheet.status === "ok"){
+        if(!hasInput("SERVICE_ACCOUNT_JSON")){
+          sheet = missingInput("鍵JSON", "4. 鍵JSON");
+        }else{
+          sheet = (await api("/api/check/matcher-sheet", {
+            service_account_json: V.SERVICE_ACCOUNT_JSON,
+            matcher_sheet_id: V.MATCHER_SHEET_ID})).result;
+        }
+      }
+      const rows = [
+        [sheet, LIVE ? "あわせ暦のスプレッドシート" : "あわせ暦のスプレッドシート（形式）"],
+        [LOCAL.clientSecret(V.DISCORD_CLIENT_SECRET), "DISCORD_CLIENT_SECRET（形式）"],
+        [LOCAL.publicUrl(V.PUBLIC_URL), "PUBLIC_URL（形式）"],
+        [V.SLASH_COMMANDS ? R.caution("スラッシュコマンドを使わない設定です",
+            "起動すると /date・/add・/match・/purge の登録を消します。使うときはチェックを外してください。")
+          : R.ok("スラッシュコマンドを使います"), "SLASH_COMMANDS"],
+      ];
+      show("r_opt", rows);
+      /* 未設定（未検証）は使わないという選択なので、進むのを妨げない */
+      return worst(rows.map(([r]) => r.status === "skip" ? R.ok("") : r));
+    },
+    onEnter: () => {
+      document.getElementById("in_noslash").checked = V.SLASH_COMMANDS === "off";
+      document.getElementById("vBtn").textContent = "この内容で確かめる（空でも進めます）";
+      let email = "";
+      try{ email = JSON.parse((V.SERVICE_ACCOUNT_JSON || "").trim()).client_email || ""; }catch(e){}
+      const box = document.getElementById("sheetEmail");
+      if(!email){ box.innerHTML = ""; return; }
+      box.innerHTML = `<div class="note">スプレッドシートの共有先（「編集者」で追加）: <code>${esc(email)}</code>
+        <button type="button" class="reveal" id="copySheetEmail">コピー</button></div>`;
+      document.getElementById("copySheetEmail").onclick = (e) => copy(email, e.target);
+    },
+  },
+  {
+    id:"final", chip:"7. 総合確認", title:"すべてを通しで確かめる",
     why:"各ステップの確認は、その時点の結果でしかありません。途中でトークンを再発行したり、別のカレンダーを共有し直すと前の結果は無効になります。デプロイ直前の状態をここで一度に確かめます。",
     body:`
       <div id="finalOpts"></div>
@@ -871,12 +1012,11 @@ const STEPS = [
 
       if(!LIVE){
         const items = [];
-        const names = ["DISCORD_BOT_TOKEN","CHANNEL_ID","CALENDAR_ID","SERVICE_ACCOUNT_JSON"];
-        const missing = names.filter(n => !(V[n] || "").trim());
+        const missing = REQUIRED_NAMES.filter(n => !(V[n] || "").trim());
         items.push([missing.length
           ? R.ng("設定されていない値があります", "足りない値: " + missing.join(", "),
               [`ウィザードの該当ステップに戻って入力してください（一覧は ${GUIDE} 6章）`])
-          : R.ok("4つすべて揃っています"), "環境変数"]);
+          : R.ok("必須の4つがすべて揃っています"), "環境変数"]);
         items.push([LOCAL.token(V.DISCORD_BOT_TOKEN), "Discordトークン（形式）"]);
         items.push([LOCAL.channelId(V.CHANNEL_ID), "チャンネルID（形式）"]);
         items.push([LOCAL.serviceAccount(V.SERVICE_ACCOUNT_JSON), "鍵JSON（形式）"]);
@@ -884,6 +1024,9 @@ const STEPS = [
           items.push([r, `カレンダー ${r.calendar_id || ""}（形式）`]));
         items.push([R.skip("MESSAGE CONTENT INTENT は未確認",
           "この設定の状態は、実接続でしか確かめられません。"), "MESSAGE CONTENT INTENT"]);
+        items.push([LOCAL.sheetId(V.MATCHER_SHEET_ID), "あわせ暦のスプレッドシート（形式）"]);
+        items.push([LOCAL.clientSecret(V.DISCORD_CLIENT_SECRET), "DISCORD_CLIENT_SECRET（形式）"]);
+        items.push([LOCAL.publicUrl(V.PUBLIC_URL), "PUBLIC_URL（形式）"]);
         show("r_all", items);
 
         const bad = items.filter(([r]) => r.status === "ng").length;
@@ -899,7 +1042,7 @@ const STEPS = [
         }
         s.innerHTML = `<div class="res unknown"><span class="t">形式はすべて問題ありません</span>
           <div class="d">ただし、これらの値が実際に使えるかどうかは確認できていません。\n`
-          + `トークンが通るか、INTENTがONか、チャンネルが見えるか、カレンダーが共有できているか。\n`
+          + `トークンが通るか、INTENTがONか、チャンネルが見えるか、カレンダーが共有できているか（予定を追加できる権限か）、スプレッドシートが読めるか。\n`
           + `これらを確かめるには、下の「実接続で確かめる」の手順を使ってください。\n`
           + `確かめずに進んでも構いませんが、うまく動かない場合はここが原因になります。</div></div>`;
         return "done";
@@ -909,7 +1052,10 @@ const STEPS = [
         {send_test: (document.getElementById("finalSendTest") || {}).checked}));
       show("r_all", report.items.map(i => [i, i.step]));
       const s = document.getElementById("finalSummary");
-      if(report.passed){
+      if(report.passed && report.caution){
+        s.innerHTML = `<div class="res caution"><span class="t">確認できました（「注意」が${esc(report.caution)}件あります）</span>
+          <div class="d">このままでも動きます。「注意」の内容を読んで、必要なら直してから確かめ直してください。\n次のステップで、Renderに貼る値を出力します。</div></div>`;
+      }else if(report.passed){
         s.innerHTML = `<div class="res ok"><span class="t">すべて確認できました</span>
           <div class="d">次のステップで、Renderに貼る値を出力します。</div></div>`;
       }else{
@@ -933,7 +1079,7 @@ const STEPS = [
     },
   },
   {
-    id:"github", chip:"7. GitHub", title:"GitHub に自分用のリポジトリを用意する",
+    id:"github", chip:"8. GitHub", title:"GitHub に自分用のリポジトリを用意する",
     why:"Render は GitHub のリポジトリからボットを読み込んで動かします。まず自分のアカウントにボットのファイルを置きます。",
     body:`
       <p>次のどちらかの方法で用意します。<b>方法A の方が簡単です。</b></p>
@@ -974,7 +1120,7 @@ const STEPS = [
       </div>`,
   },
   {
-    id:"output", chip:"8. Render", title:"設定値を書き出して、Render でボットを起動する",
+    id:"output", chip:"9. Render", title:"設定値を書き出して、Render でボットを起動する",
     why:"Render の Environment Variables に貼る値を作り、前のステップで用意したリポジトリを Render で動かします。",
     body:`
       <div class="row">
@@ -1000,7 +1146,10 @@ const STEPS = [
         </div>
         ${shot("14-render-new-web-service.png","「New +」→「Web Service」を選ぶ")}
         ${shot("16-render-build-start.png","Build / Start Command を入力し、Instance Type は Free")}
-        ${shot("17-render-env-vars.png","Environment Variables に4つ追加した状態（値は Render が伏字にします）")}
+        ${shot("17-render-env-vars.png","Environment Variables に必須の4つを追加した状態（値は Render が伏字にします）")}
+        <div class="note">「6. 任意の機能」で値を入れた場合は、その分（<code>MATCHER_SHEET_ID</code> など）も同じように追加します。
+          カレンダー画面（<code>DISCORD_CLIENT_SECRET</code>）を使う場合は、ボットが起動してアドレスが決まったあと、
+          Developer Portal の Activities の設定をしてください（${GUIDE} 16章）。</div>
         <div class="note">
           起動すると、サービスの画面に <code>◯◯◯.onrender.com</code> のURLが表示されます。
           次のステップで使うので控えておいてください。<br>
@@ -1020,7 +1169,7 @@ const STEPS = [
     },
   },
   {
-    id:"uptime", chip:"9. 常時稼働", title:"スリープを防ぐ",
+    id:"uptime", chip:"10. 常時稼働", title:"スリープを防ぐ",
     why:"Render の無料プランは15分アクセスがないと停止します。外から定期的に叩いて起こし続けます。",
     body:`
       <ol class="todo">
@@ -1118,6 +1267,9 @@ function go(i){
   setVal("in_channel", V.CHANNEL_ID);
   setVal("in_sa", V.SERVICE_ACCOUNT_JSON);
   setVal("in_cal", V.CALENDAR_ID);
+  setVal("in_sheet", V.MATCHER_SHEET_ID);
+  setVal("in_secret", V.DISCORD_CLIENT_SECRET);
+  setVal("in_url", V.PUBLIC_URL);
 
   document.querySelectorAll(".reveal").forEach(b => {
     b.onclick = () => {
@@ -1146,7 +1298,7 @@ function go(i){
   refreshNext();
   /* 確かめたあとに値を書き換えたら、確かめ直すまで「次へ」を引っ込める */
   document.querySelectorAll(".card input, .card textarea").forEach(el => {
-    el.addEventListener("input", () => {
+    el.addEventListener(el.type === "checkbox" ? "change" : "input", () => {
       if(checked[idx] === undefined) return;
       delete checked[idx];
       refreshNext();
@@ -1188,7 +1340,7 @@ function renderBanner(){
     b.innerHTML = `<b>実接続で確かめられます</b>
       各ステップで、実際に Discord と Google に接続して値が使えるかを確認します。
       トークンが通るか、MESSAGE CONTENT INTENT がONか、チャンネルが見えるか、
-      カレンダーが読めるかまで分かります。`;
+      カレンダーが読めるか（予定を追加できる権限か）、あわせ暦のスプレッドシートが読めるかまで分かります。`;
     return;
   }
   b.className = "banner limited";
@@ -1197,7 +1349,7 @@ function renderBanner(){
     ブラウザから Discord API を呼ぶことが許可されていないためで、これは回避できません。
     <ul>
       <li>確かめられる: 鍵JSONが壊れていないか、チャンネルIDがDiscordのIDとして辻褄が合うか、トークンに空白が混入していないか</li>
-      <li>確かめられない: トークンが実際に通るか、INTENTがONか、チャンネルが見えるか、<b>カレンダーが共有できているか</b></li>
+      <li>確かめられない: トークンが実際に通るか、INTENTがONか、チャンネルが見えるか、スプレッドシートが読めるか、<b>カレンダーが共有できているか</b></li>
     </ul>
     <div class="upgrade"><b>実接続で確かめるには</b><br>
       このページを閉じ、ダウンロードしたフォルダの直下にある次のファイルをダブルクリックしてください。

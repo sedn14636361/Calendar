@@ -91,9 +91,16 @@ setup/.venv/bin/python setup/setup_wizard.py                # --port / --no-brow
 Windows では `python3` を使わない。Python が入っていなくても `python3.exe` のスタブ（App execution alias）が置かれており、
 実行すると Microsoft Store が開くだけになる。`py` はスタブに置き換えられない。
 
+### 結果の種類
+
+`ok`・`caution`（注意）・`ng`（要対応）・`unknown`（判定不能）・`skip`（未検証）の5つ。
+`caution` は「このままでも動くが知っておくべきこと」（`add` が使えない権限、強すぎる権限など）で、
+画面では先へ進める（`worst()` は `ok` と同じに数える）。総合確認の合否（`passed`）にも数えない。
+
 ### 検証だけをコマンドで実行する
 
-`setup/setup_checks.py` は、環境変数の4つの値を読んで、ウィザードの「総合確認」と同じ検証をする。
+`setup/setup_checks.py` は、環境変数の必須の4つと任意の値（`REQUIRED_ENV_NAMES` / `OPTIONAL_ENV_NAMES`）を読んで、
+ウィザードの「総合確認」と同じ検証をする。任意の値は、設定されているときだけ確かめる（未設定は「未検証」で合否に数えない）。
 
 ```bash
 setup/.venv/bin/python setup/setup_checks.py              # Windows は setup\.venv\Scripts\python.exe
@@ -416,6 +423,13 @@ re.fullmatch(r"/c(\d{4})-(\d{1,2})", text)                                # 月�
   `accessRole`（このアカウントの権限）を `fields="summary,accessRole"`・`maxResults=1` で取っている
 - `setup/setup_checks.py` は `calendars.get` を使うので、自前で `calendar.readonly` を要求している。
   ここを `Calendar.py` の `SCOPES` にそろえると検証が壊れる
+- `setup/setup_checks.py` は `events.list` の応答の `accessRole` で、`add` が使えるかも確かめる。
+  書き込める値（`writer`・`writerWithoutPrivateAccess`・`owner`）は `Calendar.py` の `_WRITABLE_ROLES` と同じ。
+  値の意味は Google Calendar API の events.list のリファレンスによる。`calendar.readonly` でも `accessRole` は返る
+- あわせ暦のスプレッドシートは、`setup/setup_checks.py` では `spreadsheets.readonly` で `spreadsheets.get` を呼ぶだけ
+  （`matcher.py` は書き込むので `spreadsheets`）。読むだけなので「編集者」で共有されているかは分からず、画面にもそう書いている
+- 403 の理由は、Calendar（v3）は `error.errors[].reason`、Sheets（v4）は `error.details[]` の ErrorInfo の `reason` に入る
+  （`_http_error_reason()`）。「API が無効」を示す理由のときだけ断定し、それ以外の 403 は「API 無効」と「共有漏れ」の両方を示す
 - 終日の予定は `date`、時刻つきは `dateTime`（オフセット必須）。`end` は排他的なので、
   終日の終わりは最終日の翌日を書く
 
