@@ -53,8 +53,8 @@ MAX_BODY_BYTES = 256 * 1024            # 鍵JSONを含むので少し余裕を�
 # 起動ごとに変わる鍵。URLに載せてブラウザへ渡し、以後の全リクエストで照合する
 SESSION_KEY = secrets.token_urlsafe(32)
 
-# 受け取る値の名前。これ以外は無視する
-ENV_NAMES = ["DISCORD_BOT_TOKEN", "CHANNEL_ID", "CALENDAR_ID", "SERVICE_ACCOUNT_JSON"]
+# 受け取る値の名前。これ以外は無視する（必須の4つと、任意の機能の値）
+ENV_NAMES = setup_checks.REQUIRED_ENV_NAMES + setup_checks.OPTIONAL_ENV_NAMES
 
 _last_activity = time.time()
 _shutdown = threading.Event()
@@ -239,6 +239,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {
                 "results": setup_checks.check_calendars(
                     sa, ids, setup_checks.client_email_of(sa))})
+
+        if path == "/api/check/matcher-sheet":
+            sa = data.get("service_account_json", "")
+            return self._json(200, {"result": setup_checks.check_matcher_sheet(
+                sa, data.get("matcher_sheet_id", ""), setup_checks.client_email_of(sa))})
 
         if path == "/api/check/discord":
             results = asyncio.run(setup_checks.check_discord(

@@ -9,8 +9,10 @@ setup_wizard.py（ブラウザ画面）と、このファイル単体のコマ�
   問い合わせをさせる。エンドポイントやフラグの値を自前で書くと、書いた側の
   記憶違いがそのまま誤診断になるため。
 
-  結果は3種類に分ける。
+  結果は4種類に分ける。
     ok        … 確認できた
+    caution   … 動くが、一部の機能が使えない・権限が強すぎるなど、知っておくべきことがある。
+                先へは進めてよい（ng と違い、総合確認の合否には数えない）
     ng        … 問題があり、直し方を示せる
     unknown   … 想定外の応答。診断せず、受け取った内容をそのまま見せる
 
@@ -44,6 +46,11 @@ GUIDE = "README.md"
 INSTALL_HINT = ("start_wizard.bat / start_wizard.command から起動すると、"
                 "必要なライブラリが入り、検証できます")
 
+# 環境変数の名前。必須の4つが無いとボットは起動しない。任意のものは無くても動く
+# （Calendar.py の「② 設定値」と、そこから呼ぶ matcher.setup が読む名前と同じ）
+REQUIRED_ENV_NAMES = ["DISCORD_BOT_TOKEN", "CHANNEL_ID", "CALENDAR_ID", "SERVICE_ACCOUNT_JSON"]
+OPTIONAL_ENV_NAMES = ["MATCHER_SHEET_ID", "DISCORD_CLIENT_SECRET", "PUBLIC_URL", "SLASH_COMMANDS"]
+
 # 鍵JSONに最低限必要なキー
 REQUIRED_KEY_FIELDS = ["type", "project_id", "private_key", "client_email", "token_uri"]
 
@@ -53,7 +60,7 @@ REQUIRED_KEY_FIELDS = ["type", "project_id", "private_key", "client_email", "tok
 def _result(status, title, detail="", fixes=None, raw=""):
     """検証1項目の結果。fixes は「直し方」の候補リスト"""
     return {
-        "status": status,           # "ok" / "ng" / "unknown" / "skip"
+        "status": status,           # "ok" / "caution" / "ng" / "unknown" / "skip"
         "title": title,            # 一行の要約
         "detail": detail,          # 補足（成功時は確認材料、失敗時は症状）
         "fixes": fixes or [],      # 直し方。2件以上なら「どちらか判別できない」意味
@@ -63,6 +70,10 @@ def _result(status, title, detail="", fixes=None, raw=""):
 
 def ok(title, detail=""):
     return _result("ok", title, detail)
+
+
+def caution(title, detail="", fixes=None, raw=""):
+    return _result("caution", title, detail, fixes, raw)
 
 
 def ng(title, detail="", fixes=None):
@@ -224,15 +235,76 @@ def _calendar_service(sa_json_text):
 
 
 def _http_error_reason(err):
-    """HttpError から Google が返した reason を取り出す（切り分けに使う）"""
+    """HttpError から Google が返した reason を取り出す（切り分けに使う）。
+
+    Calendar API（v3）は error.errors[].reason に入れて返す。
+    Sheets API（v4）などの新しい形式では、Google の API 設計指針（AIP-193）のとおり
+    error.details[] の ErrorInfo（@type が google.rpc.ErrorInfo）の reason に入る。
+    どちらも無ければ error.status（PERMISSION_DENIED など）を返す。"""
     try:
-        body = json.loads(err.content.decode("utf-8"))
-        errors = body.get("error", {}).get("errors") or []
-        if errors:
-            return errors[0].get("reason", "")
-        return body.get("error", {}).get("status", "")
+        error = json.loads(err.content.decode("utf-8")).get("error", {})
+        errors = error.get("errors") or []
+        if errors and errors[0].get("reason"):
+            return errors[0]["reason"]
+        for d in error.get("details") or []:
+            if str(d.get("@type", "")).endswith("google.rpc.ErrorInfo") and d.get("reason"):
+                return d["reason"]
+        return error.get("status", "")
     except Exception:
         return ""
+
+
+# 「API が有効になっていない」ことを示す reason。
+# accessNotConfigured は Calendar API（v3）の形式。SERVICE_DISABLED / API_DISABLED は ErrorInfo の形式。
+# これ以外の 403 は「API が無効」と「共有漏れ」を応答から区別できないので、断定しない
+API_DISABLED_REASONS = ("accessNotConfigured", "SERVICE_DISABLED", "API_DISABLED")
+
+
+# events.list の応答の accessRole（このアカウントの権限）の値。
+# 値と意味は Google Calendar API の events.list のリファレンスによる。
+# 書き込める3つは Calendar.py の _WRITABLE_ROLES と同じ（add がこの判定で追加先を選ぶ）
+WRITABLE_ROLES = ("writer", "owner", "writerWithoutPrivateAccess")
+SHARE_WRITE_LABEL = "すべての予定の詳細の変更や表示ができます"
+
+
+def _judge_access_role(name, role, detail, client_email=""):
+    """読めたカレンダーについて、ボットの権限から add が使えるかを判定する。
+
+    読み取りは済んでいるので、ここで ng にはしない（表示と空き日程の検索は動く）。
+    使えない機能があるとき・権限が強すぎるときは caution で知らせる。"""
+    share_to = client_email or "（鍵JSONの client_email）"
+    change_fix = (f"カレンダーの「設定と共有」→「共有する相手」で `{share_to}` の権限を"
+                  f"「{SHARE_WRITE_LABEL}」に変えてください（{GUIDE} 4-3 / 4-5）")
+
+    if role in ("writer", "writerWithoutPrivateAccess"):
+        return ok(f"読み取れました:「{name}」（予定の追加もできます）",
+                  detail + f"\nボットの権限: {role}")
+    if role == "owner":
+        return caution(
+            f"読み取れました:「{name}」（権限が必要より強い状態です）",
+            detail + "\nボットの権限: owner（「予定の変更および共有の管理」）\n"
+            "このままでも動きますが、共有設定まで変えられる強い権限です。"
+            "鍵が漏れたときの被害を小さくするため、権限を下げることを勧めます。",
+            fixes=[change_fix])
+    if role == "reader":
+        return caution(
+            f"読み取れました:「{name}」（予定の追加はできません）",
+            detail + "\nボットの権限: reader（「予定の表示」）\n"
+            "予定の表示と空き日程の検索は動きますが、/add でこのカレンダーに予定を追加できません。"
+            "追加を使わないなら、このままで構いません。",
+            fixes=[change_fix])
+    if role == "freeBusyReader":
+        return caution(
+            f"読み取れました:「{name}」（予定の有無しか見えません）",
+            detail + "\nボットの権限: freeBusyReader（「予定の表示（時間枠のみ）」）\n"
+            "予定の名前などの詳細を読めず、/add で予定を追加することもできません。",
+            fixes=[change_fix])
+    # none は読めた以上あり得ないが、来たら想定外として扱う。欄が無い場合も同じ
+    return caution(
+        f"読み取れました:「{name}」（ボットの権限を判定できませんでした）",
+        detail + "\n予定の追加ができるかどうかは分かりません。",
+        fixes=[change_fix],
+        raw=f"accessRole={role!r}")
 
 
 def check_calendar(sa_json_text, calendar_id, client_email=""):
@@ -272,11 +344,11 @@ def check_calendar(sa_json_text, calendar_id, client_email=""):
             first = events["items"][0]
             start = first["start"].get("dateTime", first["start"].get("date", ""))
             sample = f"\n直近の予定: {first.get('summary', '(無題)')}（{start[:16]}）"
-        return ok(f"読み取れました:「{name}」",
-                  f"このカレンダーが意図したものか、名前で確認してください。"
-                  f"{sample}" if count else
-                  f"このカレンダーが意図したものか、名前で確認してください。\n"
-                  f"（今後の予定は登録されていません。空でも設定としては正常です）")
+        detail = ("このカレンダーが意図したものか、名前で確認してください。"
+                  + (sample if count else
+                     "\n（今後の予定は登録されていません。空でも設定としては正常です）"))
+        return _judge_access_role(name, events.get("accessRole"), detail, client_email
+                                  or client_email_of(sa_json_text))
 
     except HttpError as e:
         status = getattr(e.resp, "status", None)
@@ -297,7 +369,7 @@ def check_calendar(sa_json_text, calendar_id, client_email=""):
                     f"（権限は「すべての予定の詳細の変更や表示ができます」。表示だけなら「予定の表示」でも可／{GUIDE} 4-3）",
                 ])
 
-        if status == 403 and reason in ("accessNotConfigured", "SERVICE_DISABLED"):
+        if status == 403 and reason in API_DISABLED_REASONS:
             return ng(
                 "Google Calendar API が有効になっていません（HTTP 403）",
                 f"reason={reason}",
@@ -345,6 +417,151 @@ def split_calendar_ids(text):
             out.append(cid)
     return out
 
+
+
+# ===== ②-B 任意の機能（あわせ暦のスプレッドシート・カレンダー画面・公開アドレス）=====
+# どれも設定しなくてもボットは動く。値があるときだけ確かめる。
+
+SHEETS_URL_RE = re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]+)")
+SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+MATCHER_TAB = "awasegoyomi"            # matcher.py の SheetsBackend が使うシート（タブ）の名前
+
+
+def check_sheet_id_shape(text):
+    """MATCHER_SHEET_ID の形だけを見る。接続しないので、ライブラリが無くても使える"""
+    sid = (text or "").strip()
+    if not sid:
+        return skip("MATCHER_SHEET_ID は未設定です",
+                    f"あわせ暦（/match・/m）を使わないなら不要です（{GUIDE} 16章）")
+    m = SHEETS_URL_RE.search(sid)
+    if m:
+        return ng("スプレッドシートのアドレスが丸ごと貼られています",
+                  f"ID の部分: {m.group(1)}",
+                  fixes=[f"アドレスの `/d/` と `/edit` の間（上の「ID の部分」）だけを貼ってください（{GUIDE} 16章）"])
+    if not SHEET_ID_RE.match(sid):
+        return ng("スプレッドシートの ID として使えない文字が入っています",
+                  "ID は英数字と `-`・`_` だけでできています。",
+                  fixes=[f"アドレス `https://docs.google.com/spreadsheets/d/【ここ】/edit` の【ここ】だけを貼ってください（{GUIDE} 16章）"])
+    return ok("形式に問題はありません")
+
+
+def _sheets_service(sa_json_text):
+    # matcher.py は書き込むので spreadsheets を使うが、確かめるだけなので読み取りの範囲にする。
+    # spreadsheets.get は spreadsheets.readonly で呼べる（Sheets API のリファレンス）
+    info = json.loads(sa_json_text)
+    creds = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+    return build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+
+def check_matcher_sheet(sa_json_text, sheet_id, client_email=""):
+    """あわせ暦の保存先のスプレッドシートを、ボットの鍵で読めるか確かめる。
+
+    読むだけで、シートの追加や書き込みはしない。そのため「編集者」で共有されているかは
+    ここでは分からない（読み取りは「閲覧者」でも通る）。"""
+    shape = check_sheet_id_shape(sheet_id)
+    if shape["status"] != "ok":
+        return shape
+    if not HAS_GOOGLE:
+        return skip("Googleライブラリが無いため未検証", INSTALL_HINT)
+
+    sheet_id = sheet_id.strip()
+    share_to = client_email or client_email_of(sa_json_text) or "（鍵JSONの client_email）"
+    share_fix = (f"(b) 共有漏れ … スプレッドシートの右上「共有」で `{share_to}` を"
+                 f"「編集者」として追加してください（{GUIDE} 16章）")
+    api_fix = (f"(a) Google Sheets API が無効 … Google Cloud Console で、鍵を作ったのと同じプロジェクトを選び、"
+               f"「APIとサービス」→「ライブラリ」→「Google Sheets API」を有効にしてください（{GUIDE} 16章）")
+
+    try:
+        service = _sheets_service(sa_json_text)
+    except Exception as e:
+        return ng("鍵JSONから認証情報を作れませんでした",
+                  f"{type(e).__name__}: {e}",
+                  fixes=["「4. 鍵JSON」に戻り、鍵JSONを貼り直してください"])
+
+    try:
+        meta = service.spreadsheets().get(
+            spreadsheetId=sheet_id,
+            fields="properties.title,sheets.properties.title").execute()
+    except HttpError as e:
+        status = getattr(e.resp, "status", None)
+        reason = _http_error_reason(e)
+        if status == 404:
+            return ng("このスプレッドシートが見つかりません（HTTP 404）",
+                      f"reason={reason or '(なし)'}",
+                      fixes=[f"MATCHER_SHEET_ID が違います。アドレスの `/d/` と `/edit` の間だけを貼ってください（{GUIDE} 16章）"])
+        if status == 403 and reason in API_DISABLED_REASONS:
+            return ng("Google Sheets API が有効になっていません（HTTP 403）",
+                      f"reason={reason}",
+                      fixes=[api_fix[api_fix.index("Google Cloud Console"):]])
+        if status == 403:
+            return ng("このスプレッドシートを読めません（HTTP 403）",
+                      f"考えられる原因は2つあり、応答からはどちらか判別できません。\nreason={reason or '(なし)'}",
+                      fixes=[api_fix, share_fix])
+        if status == 401:
+            return ng("認証が拒否されました（HTTP 401）",
+                      f"reason={reason or '(なし)'}",
+                      fixes=["鍵が失効しているか削除された可能性があります。"
+                             f"サービスアカウントの鍵を作り直してください（{GUIDE} 4-2）"])
+        return unknown("想定していない応答が返りました",
+                       "この応答に対する診断は用意していません。内容をそのまま表示します。",
+                       raw=f"HTTP {status} / reason={reason or '(なし)'}\n{e}")
+    except Exception as e:
+        return unknown("検証中に予期しないエラーが発生しました",
+                       "診断せず、そのまま表示します。",
+                       raw=f"{type(e).__name__}: {e}")
+
+    title = (meta.get("properties") or {}).get("title", "(名称不明)")
+    tabs = [((s.get("properties") or {}).get("title")) for s in meta.get("sheets") or []]
+    tab_note = (f"あわせ暦のシート `{MATCHER_TAB}` はすでにあります。"
+                if MATCHER_TAB in tabs else
+                f"ボットの初回の起動で、シート `{MATCHER_TAB}` が自動で作られます。")
+    return ok(f"読み取れました:「{title}」",
+              "このスプレッドシートが意図したものか、名前で確認してください。\n"
+              + tab_note + "\n"
+              "※ 書き込めるか（「編集者」で共有されているか）は、読むだけでは確かめられません。"
+              "共有の画面で、client_email の権限が「編集者」になっているか見てください。")
+
+
+def check_client_secret_shape(text):
+    """DISCORD_CLIENT_SECRET の形だけを見る（Discord に問い合わせはしない）"""
+    t = text or ""
+    if not t.strip():
+        return skip("DISCORD_CLIENT_SECRET は未設定です",
+                    f"/add・/date はカレンダー画面ではなく設定パネルを出します（{GUIDE} 16章）")
+    if t != t.strip() or re.search(r"\s", t):
+        return ng("空白または改行が混入しています",
+                  fixes=["Developer Portal → OAuth2 →「Client Secret」の値を、余計な文字を入れずに貼り直してください"])
+    if t.count(".") >= 2:
+        return ng("ボットのトークンを貼っているようです",
+                  "トークン（点で3つに区切られた値）と Client Secret は別の値です。",
+                  fixes=[f"Developer Portal の左メニュー「OAuth2」にある「Client Secret」を貼ってください（{GUIDE} 16章）"])
+    return ok("形式に問題はありません",
+              "値が正しいかは、ボットを起動したあと Render のログに"
+              "「カレンダー画面（アクティビティ）を使えます」と出るかで確かめます。\n"
+              f"Developer Portal の Activities の設定（URL Mappings など）も必要です（{GUIDE} 16章）")
+
+
+def check_public_url_shape(text):
+    """PUBLIC_URL の形だけを見る"""
+    t = (text or "").strip()
+    if not t:
+        return skip("PUBLIC_URL は未設定です",
+                    "Render で動かすなら不要です（Render がアドレスを教えてくれます）")
+    if not re.match(r"^https?://[^/\s]+", t):
+        return ng("アドレスの形になっていません",
+                  f"入力値: {t}",
+                  fixes=["`https://` から始まるボットの Web のアドレスを入れてください（例: `https://example.onrender.com`）"])
+    if t.startswith("http://"):
+        return caution("https ではありません",
+                       "Discord に貼ったリンクを開くとき、http のアドレスは警告が出ることがあります。",
+                       fixes=["https で開けるアドレスがあれば、そちらを入れてください"])
+    path = re.sub(r"^https://[^/]+", "", t)
+    if path not in ("", "/"):
+        return caution("アドレスに後ろの部分（パス）が付いています",
+                       f"「{path}」の部分は付けずに、ドメインまでを入れるのが普通です。",
+                       fixes=["例: `https://example.onrender.com`（末尾の `/m` などは付けない）"])
+    return ok("形式に問題はありません")
 
 # ===== ③ Discord =====
 
@@ -556,8 +773,7 @@ async def check_all(env, send_test=False):
     items = []
 
     # --- 環境変数が揃っているか ---
-    names = ["DISCORD_BOT_TOKEN", "CHANNEL_ID", "CALENDAR_ID", "SERVICE_ACCOUNT_JSON"]
-    missing = [n for n in names if not (env.get(n) or "").strip()]
+    missing = [n for n in REQUIRED_ENV_NAMES if not (env.get(n) or "").strip()]
     if missing:
         items.append({"step": "環境変数", **ng(
             "設定されていない値があります",
@@ -565,7 +781,7 @@ async def check_all(env, send_test=False):
             fixes=[f"不足している値を設定してください。ウィザードなら該当ステップに戻り、"
                    f"コマンドで実行しているなら環境変数を設定します（一覧は {GUIDE} 6章）"])})
     else:
-        items.append({"step": "環境変数", **ok("4つすべて揃っています")})
+        items.append({"step": "環境変数", **ok("必須の4つがすべて揃っています")})
 
     # --- 鍵JSON ---
     sa_text = env.get("SERVICE_ACCOUNT_JSON", "")
@@ -593,12 +809,28 @@ async def check_all(env, send_test=False):
     items.append({"step": "MESSAGE CONTENT INTENT", **d["intent"]})
     items.append({"step": "表示先チャンネル", **d["channel"]})
 
+    # --- 任意の機能（値があるときだけ確かめる。未設定は「未検証」で、合否に数えない）---
+    sheet_id = env.get("MATCHER_SHEET_ID", "")
+    if not (sheet_id or "").strip():
+        items.append({"step": "あわせ暦のスプレッドシート", **check_sheet_id_shape(sheet_id)})
+    elif sa["status"] != "ok":
+        items.append({"step": "あわせ暦のスプレッドシート", **skip(
+            "鍵JSONが使えないため未検証", "先に鍵JSONを直してください")})
+    else:
+        items.append({"step": "あわせ暦のスプレッドシート",
+                      **check_matcher_sheet(sa_text, sheet_id, client_email_of(sa_text))})
+    items.append({"step": "DISCORD_CLIENT_SECRET",
+                  **check_client_secret_shape(env.get("DISCORD_CLIENT_SECRET", ""))})
+    items.append({"step": "PUBLIC_URL", **check_public_url_shape(env.get("PUBLIC_URL", ""))})
+
     ng_count = sum(1 for i in items if i["status"] == "ng")
     unknown_count = sum(1 for i in items if i["status"] == "unknown")
+    caution_count = sum(1 for i in items if i["status"] == "caution")
     return {
         "items": items,
         "ng": ng_count,
         "unknown": unknown_count,
+        "caution": caution_count,
         "passed": ng_count == 0 and unknown_count == 0,
     }
 
@@ -606,7 +838,8 @@ async def check_all(env, send_test=False):
 # ===== ⑤ このファイル単体で実行したとき（デプロイ後の調査用）=====
 
 def _print_item(item):
-    mark = {"ok": "OK  ", "ng": "NG  ", "unknown": "??  ", "skip": "--  "}[item["status"]]
+    mark = {"ok": "OK  ", "caution": "注意", "ng": "NG  ", "unknown": "??  ",
+            "skip": "--  "}[item["status"]]
     print(f"{mark}{item.get('step', '')}: {item['title']}")
     for line in (item.get("detail") or "").splitlines():
         print(f"      {line}")
@@ -631,8 +864,7 @@ def main():
                              "送信権限を確かめます（投稿は他の人にも見えます）")
     args = parser.parse_args()
 
-    env = {n: os.environ.get(n, "") for n in
-           ["DISCORD_BOT_TOKEN", "CHANNEL_ID", "CALENDAR_ID", "SERVICE_ACCOUNT_JSON"]}
+    env = {n: os.environ.get(n, "") for n in REQUIRED_ENV_NAMES + OPTIONAL_ENV_NAMES}
 
     if not HAS_DISCORD or not HAS_GOOGLE:
         print("※ 一部のライブラリが見つかりません。"
@@ -643,7 +875,9 @@ def main():
         _print_item(item)
     print()
     if report["passed"]:
-        print("結果: 問題は見つかりませんでした。")
+        print("結果: 問題は見つかりませんでした。"
+              + (f"（「注意」が{report['caution']}件あります。内容を確認してください）"
+                 if report["caution"] else ""))
         return 0
     parts = []
     if report["ng"]:
