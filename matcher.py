@@ -568,6 +568,21 @@ def toned_colors(colors, tone):
     return out
 
 
+RED_GROUND_CHROMA = 0.085             # 地がこれより鮮やか（OKLab の彩度）で、色相が赤と近いと、赤い文字が地に埋もれる
+RED_GROUND_HUE = 40                   # 「色相が近い」とみなす差（度）
+
+
+def del_color(warn, grounds, ink):
+    """削除の ✕ の色。ふだんは注意の赤。地が赤いと（濃い紅など）、明るさの差はあっても同じ色相で埋もれて見えるので、
+    そのときは通常の文字色にする（利用者の指定）"""
+    hw = _hue(oklab(warn))
+    for g in grounds:
+        lab = oklab(g)
+        if math.hypot(lab[1], lab[2]) >= RED_GROUND_CHROMA and _hue_diff(_hue(lab), hw) < RED_GROUND_HUE:
+            return ink
+    return warn
+
+
 def build_theme(palette, tone="auto"):
     """画面と画像で使う色をまとめて決める（CSS の変数名で返す）。
     文字の色は、置かれる地の色（paper・sheet）に対してコントラスト比 4.5 以上になるようにする"""
@@ -606,6 +621,7 @@ def build_theme(palette, tone="auto"):
     # 濃さ 0（白い枠）は欄の地そのものなので、文字は 4.5 以上を確かめた通常の文字色（ink）にする
     heat_pairs = [on(mix(sheet, heat_base(palette["colors"], sheet), s)) if s else (sheet, ink) for s in HEAT_STEPS]
     heat = [h for h, _ in heat_pairs]
+    warn = readable("#f08a70" if dark else "#a1361f")
     return {
         "--paper": bg, "--sheet": sheet, "--ink": ink, "--ink-soft": ink_soft, "--rule": mix(ink, bg, 0.8),
         "--ai": btn, "--ai-ink": btn_ink, "--ai-edge": edge(btn),
@@ -615,7 +631,7 @@ def build_theme(palette, tone="auto"):
         "--ok": readable(t["btn"]), "--maybe": readable(t["goHover"]), "--ng": ink_soft,
         # 日曜の赤・土曜の青・注意の赤も、地に対して読める濃さにする（配色に関係なく固定の色だと、暗い地で読めない）
         "--sun": readable("#e0443a" if dark else "#c62f24"), "--sat": readable("#6f9cf0" if dark else "#2f5fc4"),
-        "--warn": readable("#f08a70" if dark else "#a1361f"),
+        "--warn": warn, "--del": del_color(warn, grounds, ink),
         **{f"--heat{i}": c for i, c in enumerate(heat)},
         **{f"--heat-ink{i}": ink_ for i, (_, ink_) in enumerate(heat_pairs)},
         "color-scheme": "dark" if dark else "light",
