@@ -493,7 +493,7 @@ function renderBest() {
   const n = S.data.people.length;
   if (!n) { $("bestNote").textContent = "まだ誰も入力していません。下の「あなたの入力」から参加してください。"; return; }
   if (!S.data.best.length) { $("bestNote").textContent = "○ か △ の付いた枠がまだありません。"; return; }
-  $("bestNote").textContent = "✕（と未入力）の人が少ない順、次に ○ の多い順です。";
+  $("bestNote").textContent = "";   // 並び順の説明は出さない（利用者の指定）。候補が無いときの案内だけ出す
   for (const b of S.data.best) {
     const all = b.o === n, ok = b.x + b["-"] === 0;
     ol.append(el("li", {}, el("button", { type: "button", class: "best-item" + (all ? " all" : ok ? " ok" : ""), onclick: () => selectDay(b.day) },
