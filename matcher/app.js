@@ -437,6 +437,7 @@ function initEvent() {
   $("editForm").addEventListener("submit", onSaveEdit);
   $("eCancel").addEventListener("click", () => { E.dirty = false; E.add.clear(); E.rm.clear(); renderEdit(); setStatus("", false, "eStatus"); });
   $("jumpMine").addEventListener("click", jumpToMine);
+  initOut();
   $("mPrev").addEventListener("click", () => goMonth(-1));
   $("mNext").addEventListener("click", () => goMonth(1));
   $("overview").addEventListener("scroll", queueMonthNav, { passive: true });
@@ -483,6 +484,7 @@ function accept(d) {
   $("jumpRow").hidden = Object.keys(S.keys.people).length > 0;   // このブラウザでまだ参加していない人にだけ出す
   $("event").hidden = false;
   renderBest(); renderOverview(); renderDay(); renderPeople(); renderMine(); renderEdit(); fitBest();
+  if ($("outDlg").open) renderOut();                   // 開いている間にほかの人の入力が届いたら、出力も新しくする
 }
 
 /* ---------- 候補 ---------- */
@@ -518,6 +520,62 @@ let fitQueued = false;
 const queueFit = () => { if (fitQueued) return; fitQueued = true; requestAnimationFrame(() => { fitQueued = false; if (S.data) fitBest(); }); };
 window.addEventListener("resize", queueFit);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueFit);   // 文字の形が届くと高さが変わる
+/* ---------- 候補をテキストで出力（候補の欄の「出力」で開くモーダル） ----------
+   出力する範囲（利用者の指定）：上位 N 件・全員 ◯・◯△（✕ と未入力が無く △ がいる）・両方（✕ と未入力が無い）。
+   1行に 日付・時間帯・内訳。内訳は ◯ の人数と、△・✕・未入力の人数（名前）。どれも日付順（同じ日は昼→夜） */
+const OUT = { mode: "top", n: 5 };
+const OUT_DESC = {
+  top: "候補の順位の上から、指定した件数を出します（日付順に並べます）。",
+  all: "入力した全員が ◯ の枠をすべて出します。",
+  ot: "✕ と未入力が無く、△ が1人以上いる枠をすべて出します。",
+  both: "全員 ◯ と ◯△ を合わせて出します（✕ と未入力が無い枠すべて）。",
+};
+function outRows() {
+  const ev = S.data.event, n = S.data.people.length, t = S.data.tally;
+  let rows;
+  if (OUT.mode === "top") rows = S.data.best.slice(0, OUT.n).map((b) => [b.day, b.slot]);
+  else {
+    rows = [];
+    for (const day of ev.days) for (const slot of ["d", "n"]) {
+      const c = t[day][slot];
+      if (!n || c.x + c["-"] > 0) continue;               // ✕ か未入力がいる枠は出さない
+      const allO = c.o === n;
+      if (OUT.mode === "all" ? allO : OUT.mode === "ot" ? !allO && c.t > 0 : true) rows.push([day, slot]);
+    }
+  }
+  return rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] === b[1] ? 0 : a[1] === "d" ? -1 : 1));
+}
+function outLine(day, slot) {
+  const by = { o: [], t: [], x: [], "-": [] };
+  for (const p of S.data.people) by[resolveMark(p, day, slot) || "-"].push(p.name);
+  const part = (sym, names, named) => (names.length ? `${sym}${names.length}${named ? `(${names.join("・")})` : ""}` : "");
+  return `${md(day)} ${SLOT_TEXT[slot]} ${part("◯", by.o, false)}${part("△", by.t, true)}${part("✕", by.x, true)}${part("未", by["-"], true)}`;
+}
+function renderOut() {
+  for (const b of $("outPick").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.mode === OUT.mode));
+  const top = OUT.mode === "top";
+  $("outN").disabled = !top; $("outNBox").setAttribute("aria-disabled", String(!top));
+  $("outDesc").textContent = OUT_DESC[OUT.mode];
+  const rows = outRows(), h = (m) => String(m / 60);
+  const slotLine = (s) => `${SLOT_TEXT[s]}: ${h(SLOT_RANGE[s][0])}-${h(SLOT_RANGE[s][1])}:00`;
+  const text = rows.length ? ["候補日", "", ...rows.map(([d, s]) => outLine(d, s)), "", slotLine("n"), slotLine("d")].join("\n") : "";
+  $("outText").value = text; $("outText").hidden = !rows.length;
+  $("outCopy").disabled = !rows.length;
+  $("outNote").textContent = rows.length ? `${rows.length}件` : (S.data.people.length ? "当てはまる枠はありません" : "まだ誰も入力していません");
+}
+function initOut() {
+  const dlg = $("outDlg");
+  $("outOpen").addEventListener("click", () => { renderOut(); dlg.showModal(); });
+  $("outClose").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });   // 枠の外（背景）を押したら閉じる
+  for (const b of $("outPick").querySelectorAll("button")) b.addEventListener("click", () => { OUT.mode = b.dataset.mode; renderOut(); });
+  $("outN").addEventListener("input", () => {
+    const v = Math.round(Number($("outN").value));
+    if (v >= 1) { OUT.n = Math.min(20, v); renderOut(); }
+  });
+  $("outN").addEventListener("change", () => { $("outN").value = OUT.n; });
+  $("outCopy").addEventListener("click", () => copyText($("outText").value, $("outCopy"), "コピーしました"));
+}
 const countChip = (m, v) => el("span", { class: `c m-${m}`, text: `${MARK_TEXT[m]}${v}` });
 
 /* ---------- みんなのカレンダー ---------- */

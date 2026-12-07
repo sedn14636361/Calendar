@@ -361,7 +361,7 @@ button.wd.on { padding-left: 0; padding-right: 0; }
   #allBox { grid-column: 1; grid-row: 1; align-self: stretch; }
   #bestBox { grid-column: 2; grid-row: 1; align-self: stretch; align-content: start; }
   /* 候補の見出しを、みんなのカレンダーの見出し（URL をコピーなどのボタンと同じ 44px の行の中）と同じ高さにそろえる */
-  #bestBox > .cap { min-height: 44px; display: flex; align-items: center; }
+  #bestBox > .head-row { min-height: 44px; }   /* 「出力」のボタン（44px）の行。みんなのカレンダーの見出しと高さがそろう */
   #mine, #editBox, #peopleBox { grid-column: 1 / -1; }
 }
 
@@ -415,3 +415,14 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 .seg input:checked + span::before { margin-right: 4px; }
 /* 作るページの日程の選び方（範囲・候補にする日・候補にしない日）。雰囲気の切り替えと同じ形 */
 .pickseg button { flex: 1 1 auto; justify-content: center; }
+
+/* 候補をテキストで出力するモーダル（<dialog>） */
+.dlg { border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); color: var(--ink); padding: 0;
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+.dlg::backdrop { background: rgb(0 0 0 / .45); }
+.dlg-in { display: grid; gap: 12px; padding: 16px; }
+.dlg-title { margin: 0; font-size: 16px; }
+.outpick button { flex: 1 1 auto; justify-content: center; }
+.outn input { width: 7em; }
+.outn[aria-disabled="true"] { opacity: .55; }
+#outText { width: 100%; min-height: 14em; font-family: var(--f-mono); font-size: 14px; line-height: 1.6; }

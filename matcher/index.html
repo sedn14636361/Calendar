@@ -66,7 +66,10 @@
   <!-- 調整のページ（/m/<id>） -->
   <section id="event" hidden>
     <section class="box" id="bestBox">
-      <h2 class="cap">候補</h2>
+      <div class="head-row">
+        <h2 class="cap">候補</h2>
+        <button type="button" class="hov" id="outOpen" aria-haspopup="dialog">出力</button>
+      </div>
       <ol class="best" id="best"></ol>
       <p class="note" id="bestNote"></p>
     </section>
@@ -152,6 +155,24 @@
     </details>
   </footer>
 </div>
+<!-- 候補をテキストで出力（候補の欄の「出力」で開く） -->
+<dialog class="dlg" id="outDlg" aria-labelledby="outTitle">
+  <div class="dlg-in">
+    <div class="head-row"><h2 class="dlg-title" id="outTitle">候補をテキストで出力</h2>
+      <button type="button" class="small" id="outClose">閉じる</button></div>
+    <div class="tone outpick" id="outPick" role="radiogroup" aria-label="出力する範囲">
+      <button type="button" role="radio" data-mode="top" aria-checked="true">上位</button>
+      <button type="button" role="radio" data-mode="all" aria-checked="false">全員 ◯</button>
+      <button type="button" role="radio" data-mode="ot" aria-checked="false">◯△</button>
+      <button type="button" role="radio" data-mode="both" aria-checked="false">両方</button>
+    </div>
+    <label class="field outn" id="outNBox"><span>件数（1〜20）</span><input type="number" id="outN" min="1" max="20" step="1" value="5" inputmode="numeric"></label>
+    <p class="note" id="outDesc"></p>
+    <textarea id="outText" rows="12" readonly aria-label="出力するテキスト"></textarea>
+    <p class="status" id="outNote" role="status"></p>
+    <div class="row"><button type="button" class="primary" id="outCopy">コピー</button></div>
+  </div>
+</dialog>
 <script src="/m/static/app.js?v={{VER_JS}}"></script>
 </body>
 </html>
