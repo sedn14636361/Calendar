@@ -454,3 +454,13 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 }
 /* 入力するカレンダー：入力する日（候補日）のマスの枠線を太く、濃くして、どこを選べばよいか分かりやすくする */
 .months.mine .cell.in { border: 2px solid var(--ink-soft); padding: 1px; }
+
+/* ---------- レビューの指示（2回目） ---------- */
+.note.lines { white-space: pre-line; }   /* 文の区切りの改行をそのまま出す */
+/* 共有中の予定を消す「✕」：枠を付けない（押せる大きさはそのまま） */
+.ivs .del { border-color: transparent; background: transparent; }
+.ivs .del:hover, .ivs .del:focus-visible { background: var(--paper); }
+@media (max-width: 700px) {
+  .tone { margin: 6px 0; }               /* スマホ：雰囲気の上下に余白 */
+  #copyUrl { display: none; }            /* スマホ：URL をコピーは出さない（利用者の指定） */
+}

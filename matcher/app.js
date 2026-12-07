@@ -688,9 +688,7 @@ function renderEdit() {
     $("eTone").value = ev.tone || "auto"; $("eTone").onchange = () => { E.dirty = true; };
   }
   if (!E.month) { const f = dateOf(ev.first); E.month = new Date(f.getFullYear(), f.getMonth(), 1); }
-  $("eNote").textContent = admin
-    ? "足したい日をタップしてください。今の候補日（色の付いた日）をタップすると、消す日になります。もう一度タップで取り消し。"
-    : "足したい日をタップしてください（もう一度タップで取り消し）。";
+  $("eNote").textContent = "調整に追加したい日を選択してください。";   // 文言は利用者の指定（作った人も同じ）
   const cand = new Set(ev.days);
   E.redraw = renderEdit;
   renderPicker($("eCal"), E, (iso, d, wd) => {
@@ -1067,7 +1065,7 @@ function detailPanel(p) {
   const paste = el("textarea", { id: "dPaste", rows: 4, placeholder: "例：\n2026-12-04 19:00-20:30\n2026-12-05 終日\n（ICS の中身をそのまま貼っても読めます）" });
   paste.value = S.pasteText || "";
   paste.addEventListener("input", () => { S.pasteText = paste.value; });
-  box.append(el("p", { class: "note", text: "Google カレンダーなどから書き出した .ics を選ぶか、予定を貼り付けてください。予定の名前は読み込んだ時点で捨て、時間だけを送ります。ほかの日程あわせで「エクスポート」したファイル・テキストも読めます（○△✕ を取り込みます）。" }),
+  box.append(el("p", { class: "note lines", text: "Google カレンダーなどから書き出した .ics を選ぶか、予定を貼り付けてください。予定から時間の情報だけを抜き出して使います。\nほかの日程あわせで「エクスポート」したファイル・テキストも読めます。" }),   // 文言は利用者の指定
     el("div", { class: "row" }, el("label", { class: "btn", for: "dFile" }, "ファイルを選ぶ（.ics/.csv/.json/.txt）"), file),
     paste,
     el("div", { class: "row" }, el("button", { type: "button", text: "貼り付けた内容を読む", onclick: () => { try { if (paste.value.trim()) { readEvents(paste.value, ""); S.pasteText = ""; } } catch (e) { setStatus(`読み込めませんでした：${e.message}`, true, "dStatus"); } } }),
