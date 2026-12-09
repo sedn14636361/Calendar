@@ -1,0 +1,15 @@
+{
+  "_説明": "このファイルを widget_config.json という名前でコピーして使います。各値は README の20章を見てください。",
+
+  "service_account_file": "service_account.json",
+  "calendar_ids": ["あなたのカレンダーID（例: xxxx@gmail.com）"],
+
+  "place_name": "東京",
+  "latitude": 35.68,
+  "longitude": 139.77,
+
+  "todo_sync_url": "",
+
+  "width": 560,
+  "height": 760
+}

@@ -453,3 +453,44 @@ re.fullmatch(r"/c(\d{4})-(\d{1,2})", text)                                # 月�
 | `501 Not Implemented`（UptimeRobot） | `do_HEAD` を消した |
 | `event registered must be a coroutine function` | `@client.event` の直後の関数が `async def` でない、または間に別のコードが入っている |
 | `ModuleNotFoundError: No module named 'PIL'` | `requirements.txt` から `Pillow` を消した（画像生成に必須） |
+
+## Windows ウィジェットと ToDo 同期（widget/）
+
+利用者向けの説明は README の20章。ボット本体（Calendar.py）とは独立していて、互いに読み込まない
+（祝日の一覧 `matcher/holidays.csv` だけを共有する）。
+
+```
+start_widget.bat            … 入口（直下）。widget/.venv を作り、pythonw で calendar_widget.py を起動
+widget/
+├── calendar_widget.py      … 画面（tkinter）。通信は別スレッドで行い、結果は queue で画面のスレッドに渡す
+├── widget_core.py          … 画面に関係しない処理（設定・予定・祝日・天気・ToDo の同期）。単体でテストできる
+├── requirements.txt        … ウィジェットが使うライブラリ（Render は読まない）
+├── widget_config.example.json
+├── apps_script/ToDoSync.gs … ToDo 同期の窓口（Google Apps Script のウェブアプリ）
+├── iphone/ToDo.js          … iPhone（Scriptable）の ToDo。同期の部分は窓口と同じ決まり
+└── tests/                  … テスト（下）
+```
+
+- 実行中に書くファイル（`widget_config.json`・`widget_state.json`・`widget_cache.json`・`todo-data.json`・`.venv`）は
+  `.gitignore` 済み。`todo_sync_url` は合言葉なしの窓口の URL なので、公開の場所に置かない（利用者の指定で合言葉は無し）。
+- `start_widget.bat` は `start_wizard.bat` と同じく CRLF・英語の案内・複数行の `if ( … )` を使わない形にしてある。
+- **同期の決まりは3か所にある**（`ToDoSync.gs` の `applyOp_`、`ToDo.js` の `applyOp`、`widget_core.py` の `apply_op`）。
+  変えるときは3つともそろえる。決まり：add は同じ id があれば何もしない／set は完了を値で決める（切り替えではない）／
+  remove は最優先で、窓口は削除した id を隠しシート「削除済み」に覚えて、送り直しの add で復活させない。
+- 窓口は POST の返事を 302 の転送で返す。Python（urllib）と iOS は転送先を GET で読み直す。
+  返事が読めなかったときは、操作を URL に入れた GET（`?ops=…`）で送り直す（同じ操作が二度届いても結果は同じ）。
+- ToDo.js の末尾の `__TODO_TEST__` は Node のテストから関数を取り出すためのもの。Scriptable では未定義なので、ふつうに実行される。
+
+### テスト
+
+Node（18 以上）と、tkinter の入った Python が要る。画面のテストは仮想画面（Xvfb）で動かす。
+
+```bash
+node widget/tests/test_apps_script.js                 # 窓口（偽のスプレッドシートで ToDoSync.gs を動かす）
+node widget/tests/test_iphone_todo.js                 # iPhone の ToDo.js（Scriptable の部品の偽物＋偽の窓口）
+python3 -m unittest widget/tests/test_widget_core.py  # 予定・祝日・天気・ToDo 同期（iPhone とのあいだも）
+xvfb-run -a python3 -m unittest widget/tests/test_widget_ui.py   # 画面の操作
+xvfb-run -a -s "-screen 0 1400x1700x24 -dpi 192" python3 widget/tests/render_demo.py out.png normal  # 見本の画像
+```
+
+偽の窓口 `fake_gas_server.js` は本物の `ToDoSync.gs` をそのまま動かし、本物と同じく 302 の転送で返事をする。
