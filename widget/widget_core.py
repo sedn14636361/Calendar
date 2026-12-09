@@ -1,0 +1,614 @@
+"""Windows のカレンダーウィジェットの、画面に関係しない処理。
+
+- 設定ファイル（widget_config.json）を読む
+- Google カレンダーの予定を読む（ボットと同じ鍵・同じ読み方）と、日ごとに分ける
+- 祝日の一覧（matcher/holidays.csv）を読む
+- 天気（Open-Meteo）を読む
+- ToDo をスプレッドシートと同期する（窓口は apps_script/ToDoSync.gs。iPhone の ToDo.js と同じやりとり）
+
+画面（tkinter）は calendar_widget.py にある。ここは tkinter を使わないので、単体でテストできる。
+"""
+import json
+import os
+import random
+import re
+import string
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+CONFIG_PATH = os.path.join(HERE, "widget_config.json")
+STATE_PATH = os.path.join(HERE, "widget_state.json")        # 窓の位置など
+TODO_PATH = os.path.join(HERE, "todo-data.json")            # ToDo の控え（まだ送れていない変更も）
+HOLIDAYS_PATH = os.path.join(ROOT, "matcher", "holidays.csv")
+
+USER_AGENT = "calendar-widget/1.0"
+
+
+class ConfigError(Exception):
+    pass
+
+
+# ---------- 設定 ----------
+
+DEFAULTS = {
+    "service_account_file": "service_account.json",
+    "calendar_ids": [],
+    "latitude": 35.68,                 # 天気の場所（既定は東京駅付近）
+    "longitude": 139.77,
+    "place_name": "東京",
+    "todo_sync_url": "",
+    "width": 560,
+    "height": 760,
+    "calendar_refresh_minutes": 15,
+    "weather_refresh_minutes": 60,
+    "todo_refresh_minutes": 5,
+}
+
+
+def load_config(path=CONFIG_PATH):
+    """設定を読む。足りない値は既定値で補う。直せない誤りは ConfigError（画面にそのまま出す文）"""
+    if not os.path.exists(path):
+        raise ConfigError("設定ファイルがありません: widget\\widget_config.json\n"
+                          "widget_config.example.json をコピーして名前を変え、中身を書いてください。")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except ValueError as e:
+        raise ConfigError(f"widget_config.json の書き方に誤りがあります（{e}）")
+    if not isinstance(raw, dict):
+        raise ConfigError("widget_config.json は { } で囲んだ形で書いてください")
+    cfg = dict(DEFAULTS)
+    cfg.update({k: v for k, v in raw.items() if not k.startswith("_")})
+
+    ids = cfg["calendar_ids"]
+    if isinstance(ids, str):
+        ids = re.split(r"[,\n]", ids)
+    cfg["calendar_ids"] = []
+    for cid in ids or []:
+        cid = str(cid).strip()
+        if cid and cid not in cfg["calendar_ids"]:
+            cfg["calendar_ids"].append(cid)
+
+    sa = str(cfg["service_account_file"] or "").strip()
+    if sa and not os.path.isabs(sa):
+        # 相対の書き方は、プロジェクト直下（Calendar.py と同じ場所）から見る
+        sa = os.path.join(ROOT, sa)
+    cfg["service_account_file"] = sa
+
+    for key in ("latitude", "longitude"):
+        try:
+            cfg[key] = float(cfg[key])
+        except (TypeError, ValueError):
+            raise ConfigError(f"{key} は数字で書いてください（例: 35.68）")
+    if not (-90 <= cfg["latitude"] <= 90 and -180 <= cfg["longitude"] <= 180):
+        raise ConfigError("latitude（緯度）・longitude（経度）の範囲が正しくありません")
+    for key in ("width", "height", "calendar_refresh_minutes", "weather_refresh_minutes", "todo_refresh_minutes"):
+        try:
+            cfg[key] = max(1, int(cfg[key]))
+        except (TypeError, ValueError):
+            cfg[key] = DEFAULTS[key]
+    cfg["calendar_refresh_minutes"] = max(5, cfg["calendar_refresh_minutes"])
+    cfg["weather_refresh_minutes"] = max(30, cfg["weather_refresh_minutes"])
+    cfg["todo_refresh_minutes"] = max(1, cfg["todo_refresh_minutes"])
+    url = str(cfg["todo_sync_url"] or "").strip()
+    if url and not re.match(r"^https?://", url):
+        raise ConfigError("todo_sync_url は https:// で始まる URL を書いてください")
+    cfg["todo_sync_url"] = url
+    return cfg
+
+
+def load_json(path, fallback):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return fallback
+
+
+def save_json(path, value):
+    """書きかけで止まっても壊れないよう、別名で書いてから置き換える"""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+# ---------- 祝日 ----------
+
+def load_holidays(path=HOLIDAYS_PATH):
+    """{date: 祝日名}。内閣府の一覧の写し（matcher/holidays.csv。YYYY/M/D,名前）"""
+    table = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.strip().split(",", 1)
+                if len(parts) != 2:
+                    continue
+                m = re.match(r"^(\d{4})/(\d{1,2})/(\d{1,2})$", parts[0])
+                if not m:
+                    continue
+                try:
+                    table[date(int(m[1]), int(m[2]), int(m[3]))] = parts[1].strip()
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return table
+
+
+# ---------- 予定 ----------
+
+API_PAGE_SIZE = 2500
+API_MAX_PAGES = 20
+
+
+def local_tz():
+    return datetime.now().astimezone().tzinfo
+
+
+def parse_event(e, cal_index, tz=None):
+    """Google の予定 1件を扱いやすい形にする。読めないもの（取り消し済みなど）は None"""
+    if e.get("status") == "cancelled":
+        return None
+    tz = tz or local_tz()
+    start = e.get("start") or {}
+    end = e.get("end") or {}
+    title = (e.get("summary") or "").strip() or "（タイトルなし）"
+    try:
+        if "date" in start:
+            s = date.fromisoformat(start["date"])
+            en = date.fromisoformat(end.get("date") or start["date"])
+            if en <= s:
+                en = s + timedelta(days=1)
+            return {"title": title, "all_day": True, "start": s, "end": en, "cal": cal_index}
+        s = datetime.fromisoformat(start["dateTime"].replace("Z", "+00:00")).astimezone(tz)
+        en = datetime.fromisoformat((end.get("dateTime") or start["dateTime"]).replace("Z", "+00:00")).astimezone(tz)
+        if en < s:
+            en = s
+        return {"title": title, "all_day": False, "start": s, "end": en, "cal": cal_index}
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def event_days(ev):
+    """その予定がかかる日（date）の一覧。
+       終日予定の終わりの日は含まない（Google の決まり）。時刻つきは、終わりちょうど0時の日は含まない"""
+    if ev["all_day"]:
+        d, last = ev["start"], ev["end"] - timedelta(days=1)
+    else:
+        d = ev["start"].date()
+        last = (ev["end"] - timedelta(microseconds=1)).date() if ev["end"] > ev["start"] else d
+    days = []
+    while d <= last:
+        days.append(d)
+        d += timedelta(days=1)
+    return days
+
+
+def sort_key(ev):
+    # 同じ日なら終日を先に、時刻つきは開始時刻順
+    if ev["all_day"]:
+        return (0, datetime.combine(ev["start"], datetime.min.time()).timestamp(), ev["title"])
+    return (1, ev["start"].timestamp(), ev["title"])
+
+
+def events_by_day(events, first, last):
+    """{date: [予定…]}（first〜last の日だけ）。各日の中は終日→時刻順"""
+    table = {}
+    for ev in events:
+        for d in event_days(ev):
+            if first <= d <= last:
+                table.setdefault(d, []).append(ev)
+    for d in table:
+        table[d].sort(key=sort_key)
+    return table
+
+
+def when_text(ev, day, now):
+    """予定の「いつ」：終日／10:30–12:00／進行中 〜21:00／前日から 〜1:00"""
+    if ev["all_day"]:
+        return "終日"
+    s, e = ev["start"], ev["end"]
+    hm = lambda t: f"{t.hour}:{t.minute:02d}"
+    if s.date() < day and e.date() > day:
+        return "終日"
+    if day == now.date() and s <= now < e:
+        return "進行中 〜" + hm(e)
+    if s.date() < day:
+        return "前日から 〜" + hm(e)
+    if e.date() > day:
+        return hm(s) + " 〜翌日"
+    return hm(s) if e == s else hm(s) + "–" + hm(e)
+
+
+def events_to_json(events):
+    """予定を保存できる形にする（次に起動したとき、通信できなくても前回の予定を出すため）"""
+    return [{"title": e["title"], "all_day": e["all_day"], "cal": e["cal"],
+             "start": e["start"].isoformat(), "end": e["end"].isoformat()} for e in events]
+
+
+def events_from_json(rows):
+    out = []
+    for r in rows or []:
+        try:
+            if r["all_day"]:
+                s, e = date.fromisoformat(r["start"]), date.fromisoformat(r["end"])
+            else:
+                s, e = datetime.fromisoformat(r["start"]), datetime.fromisoformat(r["end"])
+            out.append({"title": r["title"], "all_day": bool(r["all_day"]), "start": s, "end": e,
+                        "cal": int(r.get("cal", 0))})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def event_key(e):
+    """同じ予定を二度数えないための印（月ごとに読んだとき、月をまたぐ予定は両方の月に入る）"""
+    return (e["title"], e["all_day"], e["start"].isoformat(), e["end"].isoformat(), e["cal"])
+
+
+class CalendarSource:
+    """Google カレンダーから予定を読む（ボットと同じ鍵で、読み取りだけ）"""
+
+    SCOPES = ["https://www.googleapis.com/auth/calendar.readonly"]
+
+    def __init__(self, service_account_file, calendar_ids, service=None):
+        self.file = service_account_file
+        self.ids = list(calendar_ids)
+        self._service = service
+
+    def _svc(self):
+        if self._service is None:
+            if not self.file or not os.path.exists(self.file):
+                raise ConfigError("鍵のファイルが見つかりません: " + (self.file or "（未設定）"))
+            from google.oauth2 import service_account          # 必要になったときに読む（起動を速く）
+            from googleapiclient.discovery import build
+            creds = service_account.Credentials.from_service_account_file(self.file, scopes=self.SCOPES)
+            self._service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+        return self._service
+
+    def _fetch_one(self, cid, time_min, time_max):
+        items = []
+        token = None
+        for _ in range(API_MAX_PAGES):
+            res = self._svc().events().list(
+                calendarId=cid, timeMin=time_min, timeMax=time_max, maxResults=API_PAGE_SIZE,
+                singleEvents=True, orderBy="startTime", pageToken=token).execute()
+            items.extend(res.get("items", []))
+            token = res.get("nextPageToken")
+            if not token:
+                return items
+        raise RuntimeError(f"予定が多すぎて取りきれません（{API_MAX_PAGES}ページで打ち切り）")
+
+    def fetch(self, first, last):
+        """first〜last（date、両端を含む）の予定。戻り値は (予定のリスト, 読めなかったカレンダーの数)。
+           1つ読めなくても他は返すが、失敗は黙って捨てない"""
+        if not self.ids:
+            raise ConfigError("calendar_ids にカレンダーIDが1つもありません")
+        tz = local_tz()
+        time_min = datetime.combine(first, datetime.min.time(), tz).isoformat()
+        time_max = datetime.combine(last + timedelta(days=1), datetime.min.time(), tz).isoformat()
+        events, failures = [], []
+        for i, cid in enumerate(self.ids):
+            try:
+                for e in self._fetch_one(cid, time_min, time_max):
+                    ev = parse_event(e, i, tz)
+                    if ev:
+                        events.append(ev)
+            except ConfigError:
+                raise
+            except Exception as e:                        # 1つ読めなくても、他は表示する
+                failures.append((cid, str(e)))
+        if failures and len(failures) == len(self.ids):
+            raise RuntimeError("カレンダーを読めません: " + failures[0][1][:200])
+        events.sort(key=sort_key)
+        return events, len(failures)
+
+
+# ---------- 天気 ----------
+
+def weather_kind(code):
+    """WMO 天気コード → (アイコンの種類, 日本語)。iPhone の WeatherCalendar.js と同じ分け方"""
+    if code in (0, 1):
+        return "sun", "晴れ"
+    if code == 2:
+        return "partly", "晴れ時々曇り"
+    if code == 3:
+        return "cloud", "曇り"
+    if code in (45, 48):
+        return "fog", "霧"
+    if code is not None and 51 <= code <= 57:
+        return "drizzle", "霧雨"
+    if code is not None and 61 <= code <= 67:
+        return "rain", "雨"
+    if code is not None and 71 <= code <= 77:
+        return "snow", "雪"
+    if code is not None and 80 <= code <= 82:
+        return "heavyrain", "にわか雨"
+    if code in (85, 86):
+        return "snow", "雪"
+    if code is not None and 95 <= code <= 99:
+        return "thunder", "雷雨"
+    return "unknown", "不明"
+
+
+def weather_url(lat, lon):
+    # 座標は小数2桁（約1km）に丸めて送る（iPhone 版と同じ）
+    return ("https://api.open-meteo.com/v1/forecast"
+            f"?latitude={lat:.2f}&longitude={lon:.2f}"
+            "&current=temperature_2m,weather_code"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+            "&timezone=auto&forecast_days=14")
+
+
+def parse_weather(j):
+    if not isinstance(j, dict) or not isinstance(j.get("current"), dict) or not isinstance(j.get("daily"), dict):
+        raise ValueError("天気の返事の形が違います")
+    d = j["daily"]
+    days = {}
+    for i, t in enumerate(d.get("time") or []):
+        def at(key):
+            v = d.get(key) or []
+            return v[i] if i < len(v) else None
+        days[t] = {"code": at("weather_code"), "max": at("temperature_2m_max"),
+                   "min": at("temperature_2m_min"), "pop": at("precipitation_probability_max")}
+    return {"temp": j["current"].get("temperature_2m"), "code": j["current"].get("weather_code"),
+            "daily": days, "fetched_at": time.time()}
+
+
+def fetch_weather(lat, lon, opener=None):
+    req = urllib.request.Request(weather_url(lat, lon), headers={"User-Agent": USER_AGENT})
+    with (opener or urllib.request.build_opener()).open(req, timeout=15) as res:
+        return parse_weather(json.loads(res.read().decode("utf-8")))
+
+
+# ---------- ToDo ----------
+
+def new_id():
+    """端末どうしで重ならない ToDo の番号（w- は Windows で作ったもの）"""
+    t = int(time.time() * 1000)
+    digits = string.digits + string.ascii_lowercase
+    b36 = ""
+    while t:
+        t, r = divmod(t, 36)
+        b36 = digits[r] + b36
+    return "w-" + b36 + "-" + "".join(random.choice(digits) for _ in range(5))
+
+
+def apply_op(items, op):
+    """操作を一覧に当てる。窓口（ToDoSync.gs）と iPhone（ToDo.js の applyOp）と同じ決まり"""
+    if not isinstance(op, dict) or not op.get("id"):
+        return items
+    idx = next((i for i, t in enumerate(items) if t.get("id") == op["id"]), -1)
+    kind = op.get("op")
+    now_ms = int(time.time() * 1000)
+    if kind == "add":
+        title = str(op.get("title") or "").strip()
+        if idx < 0 and title:
+            done = op.get("done") is True
+            items.append({"id": op["id"], "title": title, "due": op.get("due") or "", "done": done,
+                          "createdAt": op.get("createdAt") if isinstance(op.get("createdAt"), (int, float)) else now_ms,
+                          "doneAt": (op.get("doneAt") or op.get("at") or now_ms) if done else None})
+    elif kind == "set":
+        if idx >= 0:
+            done = op.get("done") is True
+            items[idx]["done"] = done
+            items[idx]["doneAt"] = (op.get("at") or now_ms) if done else None
+    elif kind == "edit":
+        if idx >= 0:
+            if op.get("title") is not None and str(op["title"]).strip():
+                items[idx]["title"] = str(op["title"]).strip()
+            if op.get("due") is not None:
+                items[idx]["due"] = op["due"]
+                items[idx].pop("dueRaw", None)
+    elif kind == "remove":
+        if idx >= 0:
+            items.pop(idx)
+    return items
+
+
+def parse_due_input(text, today):
+    """追加の欄に書いた期日を「YYYY-MM-DD」にする。空なら ''、読めなければ None。
+       書ける形: 2026-12-20 ／ 2026/12/20 ／ 12/20 ／ 12-20 ／ 今日 ／ 明日 ／ 明後日"""
+    s = unicodedata.normalize("NFKC", text or "").strip()
+    if not s:
+        return ""
+    words = {"今日": 0, "きょう": 0, "明日": 1, "あした": 1, "あす": 1, "明後日": 2, "あさって": 2}
+    if s in words:
+        return (today + timedelta(days=words[s])).isoformat()
+    m = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$", s)
+    y = None
+    if m:
+        y, mo, d = int(m[1]), int(m[2]), int(m[3])
+    else:
+        m = re.match(r"^(\d{1,2})[-/.](\d{1,2})$", s)
+        if not m:
+            return None
+        mo, d = int(m[1]), int(m[2])
+    try:
+        if y is None:
+            cand = date(today.year, mo, d)
+            # 年を書かずに過ぎた日を書いたときは来年とみなす（12月に「1/5」と書いたとき）
+            if cand < today - timedelta(days=60):
+                cand = date(today.year + 1, mo, d)
+            return cand.isoformat()
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def due_info(item, today):
+    """期日の表示：（文字, 急ぎか）。iPhone の ToDo アプリと同じ言い方"""
+    due = item.get("due") or ""
+    if not due:
+        raw = item.get("dueRaw")
+        return ("期日: " + raw, False) if raw else ("", False)
+    t, tm = today.isoformat(), (today + timedelta(days=1)).isoformat()
+    try:
+        md = f"{int(due[5:7])}/{int(due[8:10])}"
+    except ValueError:
+        return (due, False)
+    if due < t:
+        return ("期限切れ · " + md, True)
+    if due == t:
+        return ("今日", True)
+    if due == tm:
+        return ("明日", False)
+    return (md, False)
+
+
+def sorted_items(items):
+    """期日の近い順（期日なしは最後、同じなら追加順）。未完了・完了に分けて返す"""
+    key = lambda t: (t.get("due") or "9999-99-99", t.get("createdAt") or 0)
+    all_ = sorted(items, key=key)
+    return [t for t in all_ if not t.get("done")], [t for t in all_ if t.get("done")]
+
+
+class SyncError(Exception):
+    pass
+
+
+class TodoStore:
+    """ToDo の一覧と、まだ窓口に送れていない操作を持つ。
+       画面のスレッドと同期のスレッドの両方から触るので、中身は lock の中でだけ変える"""
+
+    def __init__(self, path=TODO_PATH, sync_url="", opener=None):
+        self.path = path
+        self.sync_url = sync_url
+        self.opener = opener or urllib.request.build_opener()   # 302 の転送は GET で読み直す
+        self.lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        d = load_json(path, None)
+        if not isinstance(d, dict) or not isinstance(d.get("items"), list):
+            d = {"version": 2, "items": [], "pending": []}
+        d.setdefault("pending", [])
+        d.setdefault("syncedAt", None)
+        d.setdefault("syncError", None)
+        self.data = d
+
+    def save(self):
+        with self.lock:
+            self.data["updatedAt"] = int(time.time() * 1000)
+            save_json(self.path, self.data)
+
+    def snapshot(self):
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def queue(self, op):
+        with self.lock:
+            apply_op(self.data["items"], op)
+            self.data["pending"].append(op)
+            self.save()
+
+    def add(self, title, due):
+        title = " ".join(str(title).split())
+        if not title:
+            return None
+        op = {"op": "add", "id": new_id(), "title": title, "due": due or "", "createdAt": int(time.time() * 1000)}
+        self.queue(op)
+        return op["id"]
+
+    def set_done(self, item_id, done):
+        self.queue({"op": "set", "id": item_id, "done": bool(done), "at": int(time.time() * 1000)})
+
+    def remove(self, item_id):
+        self.queue({"op": "remove", "id": item_id})
+
+    def status(self):
+        with self.lock:
+            if not self.sync_url:
+                return "この PC だけに保存", False
+            n = len(self.data["pending"])
+            synced = self.data.get("syncedAt")
+            hm = ""
+            if synced:
+                t = time.localtime(synced / 1000)
+                hm = f"{t.tm_hour}:{t.tm_min:02d}"
+            if self.data.get("syncError"):
+                text = "同期できません" + (f" · 未送信 {n}件" if n else "") + (f" · 前回 {hm}" if hm else "")
+                return text, True
+            if n:
+                return f"未送信 {n}件", False
+            return (f"同期 {hm}" if hm else ""), False
+
+    # --- 通信 ---
+
+    def _request(self, url, body=None):
+        headers = {"User-Agent": USER_AGENT}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "text/plain;charset=utf-8"
+            data = body.encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        with self.opener.open(req, timeout=15) as res:
+            return res.read().decode("utf-8", "replace")
+
+    @staticmethod
+    def _parse(text):
+        try:
+            j = json.loads(text)
+        except ValueError:
+            return None
+        return j if isinstance(j, dict) and isinstance(j.get("ok"), bool) else None
+
+    def _call(self, ops):
+        """操作を送り、窓口の一覧を返す。POST の返事が読めなければ、操作を URL に入れた GET で送り直す
+           （同じ操作が二度届いても窓口の結果は変わらない）"""
+        url = self.sync_url
+        sep = "&" if "?" in url else "?"
+        reply = None
+        if not ops:
+            reply = self._parse(self._request(url + sep + "t=" + str(int(time.time()))))
+        else:
+            try:
+                reply = self._parse(self._request(url, json.dumps({"ops": ops}, ensure_ascii=False)))
+            except (urllib.error.URLError, OSError):
+                reply = None
+            fallback = url + sep + "ops=" + urllib.parse.quote(json.dumps(ops, ensure_ascii=False))
+            if reply is None and len(fallback) <= 6000:
+                reply = self._parse(self._request(fallback))
+        if reply is None:
+            raise SyncError("窓口から読める返事がありません（URL を確かめてください）")
+        if not reply["ok"]:
+            raise SyncError(reply.get("error") or "窓口がエラーを返しました")
+        if not isinstance(reply.get("items"), list):
+            raise SyncError("窓口の返事の形が違います")
+        return reply["items"]
+
+    def sync(self):
+        """まだ送れていない操作を送り、窓口の一覧に置き換える。送っているあいだに積まれた操作は残して当て直す。
+           同期は同時に1つだけ。戻り値: 同期できたか"""
+        if not self.sync_url:
+            return False
+        if not self._sync_lock.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                ops = list(self.data["pending"])
+            try:
+                items = self._call(ops)
+            except (SyncError, urllib.error.URLError, OSError, ValueError) as e:
+                with self.lock:
+                    self.data["syncError"] = str(getattr(e, "reason", None) or e)[:200]
+                    self.save()
+                return False
+            with self.lock:
+                rest = self.data["pending"][len(ops):]
+                self.data["pending"] = rest
+                self.data["items"] = [dict(t) for t in items]
+                for op in rest:
+                    apply_op(self.data["items"], op)
+                self.data["syncedAt"] = int(time.time() * 1000)
+                self.data["syncError"] = None
+                self.save()
+            return True
+        finally:
+            self._sync_lock.release()

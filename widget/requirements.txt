@@ -1,0 +1,4 @@
+# Libraries for the Windows widget (widget/calendar_widget.py).
+# start_widget.bat installs them into widget/.venv. The bot on Render uses the top-level requirements.txt.
+google-api-python-client
+google-auth

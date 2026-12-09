@@ -12,3 +12,10 @@ calendar-bot-env.txt
 
 # ランチャーが書く記録（環境ごとに異なるため共有しない）
 setup_log.txt
+
+# Windows ウィジェットの設定と、実行中に書くファイル（環境ごとに異なり、URL など人に見せない値を含む）
+widget/widget_config.json
+widget/widget_state.json
+widget/widget_cache.json
+widget/todo-data.json
+widget/*.tmp
