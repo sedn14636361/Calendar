@@ -12,3 +12,8 @@ calendar-bot-env.txt
 
 # ランチャーが書く記録（環境ごとに異なるため共有しない）
 setup_log.txt
+
+# 通話ボタンの小窓（overlay/）が作るもの（環境・人ごとに異なるため共有しない）
+overlay/.venv/
+overlay/overlay_settings.json
+overlay/overlay_log.txt
