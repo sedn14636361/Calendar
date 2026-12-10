@@ -501,7 +501,7 @@ function buildHtml(data) {
 '.line{display:flex;align-items:center;gap:10px}' +
 '.line label{font-size:13px;color:#6B6B6B}' +
 '#due{flex:1;min-width:0;height:44px;border:1px solid #D4D4D4;border-radius:10px;padding:0 12px;font-size:16px;font-family:inherit;color:#111;background:#fff}' +
-'#add{height:44px;padding:0 22px;border:0;border-radius:22px;background:var(--accent);color:#111;font-size:15px;font-weight:700;font-family:inherit}' +
+'#add{height:44px;padding:0 22px;border:0;border-radius:22px;background:var(--accent);color:#fff;font-size:15px;font-weight:700;font-family:inherit}' +
 '#add:disabled{opacity:.4}' +
 '</style></head><body>' +
 '<header><h1>ToDo</h1><div class="count"><div id="count"></div><div class="sync" id="sync"></div></div></header>' +
