@@ -19,7 +19,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -102,6 +102,40 @@ def load_config(path=CONFIG_PATH):
         raise ConfigError("todo_sync_url は https:// で始まる URL を書いてください")
     cfg["todo_sync_url"] = url
     return cfg
+
+
+def check_sync_url(url):
+    """ToDo の同期に使える URL か。だめなら ConfigError（画面にそのまま出す文）"""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if "googleusercontent.com" in url:
+        raise ConfigError("この URL は、デプロイした URL をブラウザで開いたときの転送先です。同期には使えません。\n"
+                          "Apps Script の「デプロイ」→「デプロイを管理」にある、"
+                          "https://script.google.com/macros/s/…/exec の URL を貼ってください。")
+    if not re.match(r"^https://script\.google\.com/macros/s/[^/]+/exec/?$", url):
+        raise ConfigError("ToDo の同期 URL は https://script.google.com/macros/s/…/exec の形で書いてください。")
+    return url
+
+
+def save_config(values, path=CONFIG_PATH):
+    """設定画面の値を保存する。今のファイルにあるほかの項目（説明など）は残す。
+       誤りがあれば ConfigError を出し、ファイルは変えない"""
+    raw = load_json(path, {}) if os.path.exists(path) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    raw.update(values)
+    raw["todo_sync_url"] = check_sync_url(raw.get("todo_sync_url"))
+    tmp = path + ".check"
+    try:
+        save_json(tmp, raw)
+        load_config(tmp)                          # 起動のときと同じ確かめ方
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False, indent=2)   # 人がメモ帳で読めるように
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def load_json(path, fallback):
@@ -212,19 +246,19 @@ def events_by_day(events, first, last):
 
 
 def when_text(ev, day, now):
-    """予定の「いつ」：終日／10:30–12:00／進行中 〜21:00／前日から 〜1:00"""
+    """予定の「いつ」：All day／10:30–12:00／Now – 21:00／Until 1:00／From 23:00"""
     if ev["all_day"]:
-        return "終日"
+        return "All day"
     s, e = ev["start"], ev["end"]
     hm = lambda t: f"{t.hour}:{t.minute:02d}"
     if s.date() < day and e.date() > day:
-        return "終日"
+        return "All day"
     if day == now.date() and s <= now < e:
-        return "進行中 〜" + hm(e)
+        return "Now – " + hm(e)
     if s.date() < day:
-        return "前日から 〜" + hm(e)
+        return "Until " + hm(e)
     if e.date() > day:
-        return hm(s) + " 〜翌日"
+        return "From " + hm(s)
     return hm(s) if e == s else hm(s) + "–" + hm(e)
 
 
@@ -315,28 +349,37 @@ class CalendarSource:
 # ---------- 天気 ----------
 
 def weather_kind(code):
-    """WMO 天気コード → (アイコンの種類, 日本語)。iPhone の WeatherCalendar.js と同じ分け方"""
+    """WMO 天気コード → (アイコンの種類, 表示名)。iPhone の WeatherCalendar.js と同じ分け方"""
     if code in (0, 1):
-        return "sun", "晴れ"
+        return "sun", "Clear"
     if code == 2:
-        return "partly", "晴れ時々曇り"
+        return "partly", "Partly cloudy"
     if code == 3:
-        return "cloud", "曇り"
+        return "cloud", "Cloudy"
     if code in (45, 48):
-        return "fog", "霧"
+        return "fog", "Fog"
     if code is not None and 51 <= code <= 57:
-        return "drizzle", "霧雨"
+        return "drizzle", "Drizzle"
     if code is not None and 61 <= code <= 67:
-        return "rain", "雨"
+        return "rain", "Rain"
     if code is not None and 71 <= code <= 77:
-        return "snow", "雪"
+        return "snow", "Snow"
     if code is not None and 80 <= code <= 82:
-        return "heavyrain", "にわか雨"
+        return "heavyrain", "Showers"
     if code in (85, 86):
-        return "snow", "雪"
+        return "snow", "Snow"
     if code is not None and 95 <= code <= 99:
-        return "thunder", "雷雨"
-    return "unknown", "不明"
+        return "thunder", "Thunderstorm"
+    return "unknown", "Unknown"
+
+
+WEATHER_JA = {"Clear": "晴れ", "Partly cloudy": "晴れ時々くもり", "Cloudy": "くもり", "Fog": "霧", "Drizzle": "霧雨",
+              "Rain": "雨", "Snow": "雪", "Showers": "にわか雨", "Thunderstorm": "雷雨", "Unknown": "不明"}
+
+
+def weather_name_ja(code):
+    """WMO 天気コード → 日本語の天気の名前"""
+    return WEATHER_JA[weather_kind(code)[1]]
 
 
 def weather_url(lat, lon):
@@ -344,8 +387,34 @@ def weather_url(lat, lon):
     return ("https://api.open-meteo.com/v1/forecast"
             f"?latitude={lat:.2f}&longitude={lon:.2f}"
             "&current=temperature_2m,weather_code"
-            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset"
             "&timezone=auto&forecast_days=14")
+
+
+def hm_of(iso):
+    """「2026-12-09T06:41」→「6:41」。読めなければ None"""
+    m = re.match(r"^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})", str(iso or ""))
+    return f"{int(m.group(1))}:{m.group(2)}" if m else None
+
+
+# ---------- 月の満ち欠け ----------
+
+SYNODIC_DAYS = 29.530588853                     # 新月から次の新月までの平均の日数
+MOON_NAMES = [(1.85, "New moon"), (5.54, "Waxing crescent"), (9.23, "First quarter"), (12.92, "Waxing gibbous"),
+              (16.61, "Full moon"), (20.30, "Waning gibbous"), (23.99, "Last quarter"), (27.68, "Waning crescent"),
+              (99.0, "New moon")]
+
+
+def moon_phase(d):
+    """その日の正午（日本時間）の月齢・呼び名・明るい部分の割合（0〜1）。
+       2000年1月6日 18:14（世界時）の新月からの日数で求める（誤差は半日ほど）"""
+    import math
+    ref = datetime(2000, 1, 6, 18, 14, tzinfo=timezone.utc)
+    noon = datetime(d.year, d.month, d.day, 3, 0, tzinfo=timezone.utc)      # 日本時間の正午
+    age = ((noon - ref).total_seconds() / 86400.0) % SYNODIC_DAYS
+    name = next(n for limit, n in MOON_NAMES if age < limit)
+    lit = (1 - math.cos(2 * math.pi * age / SYNODIC_DAYS)) / 2
+    return age, name, lit
 
 
 def parse_weather(j):
@@ -358,7 +427,8 @@ def parse_weather(j):
             v = d.get(key) or []
             return v[i] if i < len(v) else None
         days[t] = {"code": at("weather_code"), "max": at("temperature_2m_max"),
-                   "min": at("temperature_2m_min"), "pop": at("precipitation_probability_max")}
+                   "min": at("temperature_2m_min"), "pop": at("precipitation_probability_max"),
+                   "sunrise": hm_of(at("sunrise")), "sunset": hm_of(at("sunset"))}
     return {"temp": j["current"].get("temperature_2m"), "code": j["current"].get("weather_code"),
             "daily": days, "fetched_at": time.time()}
 
@@ -445,7 +515,7 @@ def parse_due_input(text, today):
 
 
 def due_info(item, today):
-    """期日の表示：（文字, 急ぎか）。iPhone の ToDo アプリと同じ言い方"""
+    """期日の表示：（文字, 急ぎか）"""
     due = item.get("due") or ""
     if not due:
         raw = item.get("dueRaw")
@@ -469,6 +539,42 @@ def sorted_items(items):
     key = lambda t: (t.get("due") or "9999-99-99", t.get("createdAt") or 0)
     all_ = sorted(items, key=key)
     return [t for t in all_ if not t.get("done")], [t for t in all_ if t.get("done")]
+
+
+# ---------- 画面（モニター）の上の位置 ----------
+# area は (左, 上, 右, 下)。モニターが 2 台以上あると、メインの左や上のモニターは座標がマイナスになる
+
+def area_at(x, y, areas):
+    """点 (x, y) があるモニターの作業領域。どれにも無いときは、いちばん近いもの"""
+    def gap(a):
+        dx = max(a[0] - x, 0, x - (a[2] - 1))
+        dy = max(a[1] - y, 0, y - (a[3] - 1))
+        return dx * dx + dy * dy
+    return min(areas, key=gap)
+
+
+def popup_pos(anchor, size, area, gap=0):
+    """anchor（押した部品の画面上の四角）のすぐ下に、size の窓を出す位置。
+       下にはみ出すときは上に出し、左右もそのモニターの中に収める"""
+    ax0, ay0, ax1, ay1 = anchor
+    w, h = size
+    x, y = ax0, ay1 + gap
+    if y + h > area[3]:
+        y = ay0 - h - gap
+    x = max(area[0], min(x, area[2] - w))
+    y = max(area[1], min(y, area[3] - h))
+    return x, y
+
+
+def restore_pos(x, y, areas, default):
+    """前回の位置を使う。窓の左上の辺りがどのモニターにも乗っていなければ（モニターを外したときなど）default"""
+    if x is None or y is None:
+        return default
+    px, py = int(x) + 40, int(y) + 20
+    for a in areas:
+        if a[0] <= px < a[2] and a[1] <= py < a[3]:
+            return int(x), int(y)
+    return default
 
 
 class SyncError(Exception):
@@ -523,21 +629,16 @@ class TodoStore:
         self.queue({"op": "remove", "id": item_id})
 
     def status(self):
+        """ToDo の下の欄：（文字, 異常か）。うまくいっているときは何も出さない"""
         with self.lock:
             if not self.sync_url:
-                return "この PC だけに保存", False
+                return "", False
             n = len(self.data["pending"])
-            synced = self.data.get("syncedAt")
-            hm = ""
-            if synced:
-                t = time.localtime(synced / 1000)
-                hm = f"{t.tm_hour}:{t.tm_min:02d}"
             if self.data.get("syncError"):
-                text = "同期できません" + (f" · 未送信 {n}件" if n else "") + (f" · 前回 {hm}" if hm else "")
-                return text, True
+                return "同期できません" + (f" · 未送信 {n}件" if n else ""), True
             if n:
                 return f"未送信 {n}件", False
-            return (f"同期 {hm}" if hm else ""), False
+            return "", False
 
     # --- 通信 ---
 

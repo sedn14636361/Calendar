@@ -3,9 +3,9 @@
     左の列: 日付・天気 ／ 今日の予定 ／ 月のカレンダー（日を押すとその日の予定）
     右の列: 時計 ／ TODO（スプレッドシートを通して iPhone の ToDo と同期）
 
-見た目は iPhone のウィジェット（Scriptable の WeatherCalendar・Schedule・ToDo）に合わせている。
-起動は start_widget.bat（プロジェクト直下）。設定は widget\\widget_config.json。
-右クリックでメニュー（今すぐ更新・最前面に固定・設定ファイルを開く・終了）。ドラッグで動かせる。
+見た目は iPhone のウィジェット（Scriptable の WeatherCalendar・Schedule・ToDo）に合わせた、白地のフラットなもの。
+表示はできるだけ英語で短く。起動は start_widget.bat（プロジェクト直下）。設定は widget\\widget_config.json。
+マウスを乗せると時計の右上に歯車が出て、押すとメニュー（Refresh・Always on top・Settings・Quit）。ドラッグで動かせる。
 """
 import calendar as pycal
 import os
@@ -18,27 +18,41 @@ import tkinter.font as tkfont
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shapes  # noqa: E402
 import widget_core as core  # noqa: E402
 
+# iPhone 版と同じ色
 C = {
     "bg": "#FFFFFF", "text": "#111111", "sub": "#6B6B6B", "line": "#EBEBEB", "faint": "#D4D4D4",
-    "accent": "#FF5A1F", "accent_text": "#C2410C", "today_text": "#EEEEEE", "border": "#E2E2E2",
+    "accent": "#FF5A1F", "accent_hover": "#FF7646", "accent_press": "#E84E14", "accent_text": "#C2410C",
+    "today_text": "#FFFFFF", "border": "#E2E2E2", "hover": "#F3F3F3", "day_hover": "#E9E9E9", "due_soft": "#FFE5D8",
 }
-WEEK_JA = "月火水木金土日"            # date.weekday() の順
-WEEK_HEAD = "日月火水木金土"          # カレンダーの見出し（iPhone 版と同じく日曜はじまり）
+WEEK_EN = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]   # date.weekday() の順
+WEEK_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+WEEK_JA = "月火水木金土日"                      # ToDo の期日（iPhone 版と同じ日本語）
+WEEK_HEAD = "SMTWTFS"                 # カレンダーの見出し（iPhone 版と同じく日曜はじまり）
+MONTHS = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+MONTHS_SHORT = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 CACHE_PATH = os.path.join(core.HERE, "widget_cache.json")
 
 UI_FONTS = ["Yu Gothic UI", "Meiryo UI", "Yu Gothic", "Meiryo", "Noto Sans JP", "IPAPGothic", "IPAGothic"]
 UI_FONTS_BOLD = ["Yu Gothic UI Semibold", "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "IPAPGothic", "IPAGothic"]
 NUM_FONTS = ["Segoe UI Semibold", "Segoe UI", "Yu Gothic UI", "DejaVu Sans", "IPAPGothic"]
+SYMBOL_FONTS = ["Segoe UI Symbol", "Segoe UI", "DejaVu Sans"]
+ICON_FONTS = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]      # Windows の線のアイコン
+# アイコン：(Windows のアイコン用の字, それが無いときの字)
+ICONS = {"gear": ("", "⚙"), "pin": ("", "⊙"), "pinned": ("", "●"), "refresh": ("", "⟳"),
+         "calendar": ("", "▦"), "settings": ("", "⚙"), "quit": ("", "⏻")}
+ANIM_MS, ANIM_STEPS = 140, 6        # 触れたときの色の変わり方（時間・段数）
 
 
 def wd(d):
-    return WEEK_JA[d.weekday()]
+    return WEEK_SHORT[d.weekday()]
 
 
 def md_w(d):
-    return f"{d.month}/{d.day}({wd(d)})"
+    return f"{d.month}/{d.day} {wd(d)}"
 
 
 # ---------- 天気のアイコン（iPhone 版の細い線のアイコンを、24×24 の座標で描く） ----------
@@ -94,11 +108,171 @@ def draw_weather_icon(cv, x, y, size, kind, color, width=1.6):
         cv.create_text(x + size / 2, y + size / 2, text="?", fill=color)
 
 
+# ---------- 動き（触れたら色をふわっと変える） ----------
+
+class Tweens:
+    """key ごとに 0→1（触れた）／1→0（離れた）へ、少しずつ値を進めて apply(t) を呼ぶ。
+       途中で向きが変わったら、その位置から戻る。部品が消えていたら止める。"""
+
+    def __init__(self, root, enabled=True):
+        self.root = root
+        self.enabled = enabled
+        self.pos = {}
+        self.jobs = {}
+
+    def go(self, key, apply, forward, ms=ANIM_MS, steps=ANIM_STEPS):
+        target = 1.0 if forward else 0.0
+        job = self.jobs.pop(key, None)
+        if job:
+            self.root.after_cancel(job)
+        if not self.enabled:
+            self.pos[key] = target
+            self._apply(key, apply, target)
+            return
+        step = 1.0 / steps
+        delay = max(10, ms // steps)
+
+        def tick():
+            p = self.pos.get(key, 0.0)
+            p = min(target, p + step) if forward else max(target, p - step)
+            self.pos[key] = p
+            if not self._apply(key, apply, p):
+                return
+            if p != target:
+                self.jobs[key] = self.root.after(delay, tick)
+            else:
+                self.jobs.pop(key, None)
+                if p == 0.0:
+                    self.pos.pop(key, None)
+        tick()
+
+    def _apply(self, key, apply, p):
+        try:
+            apply(p)
+            return True
+        except tk.TclError:                      # 描き直しで部品が消えた
+            self.pos.pop(key, None)
+            self.jobs.pop(key, None)
+            return False
+
+    def fade_window(self, win, show=True, ms=160, then=None):
+        """窓をふわっと出す／消す（-alpha を少しずつ変える）"""
+        if not self.enabled:
+            if then:
+                then()
+            return
+        steps = 8
+        vals = [i / steps for i in range(1, steps + 1)]
+        if not show:
+            vals = list(reversed([i / steps for i in range(0, steps)]))
+
+        def tick(i=0):
+            try:
+                win.attributes("-alpha", vals[i])
+            except tk.TclError:
+                return
+            if i + 1 < len(vals):
+                win.after(max(10, ms // steps), lambda: tick(i + 1))
+            elif then:
+                then()
+        tick()
+
+
+# ---------- Windows の画面まわり ----------
+
+def round_corners(win):
+    """Windows 11 では窓の角を丸くする（ほかの環境では何もしない）"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        pref = ctypes.c_int(2)                  # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+    except Exception:
+        pass
+
+
+class DesktopLevel:
+    """ピン留め中は、窓をいつも一番下（壁紙のすぐ上）に置く。
+       Windows が窓の重なり順を変えようとするたびに（クリックしたときも）、一番下へ置き直させる"""
+    WM_WINDOWPOSCHANGING = 0x0046
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x1, 0x2, 0x4, 0x10
+    HWND_BOTTOM = 1
+
+    def __init__(self, win):
+        import ctypes
+        from ctypes import wintypes
+        self.on = False
+        u = ctypes.windll.user32
+        win.update_idletasks()
+        self.hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+        LRESULT = ctypes.c_ssize_t
+        self.WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        u.SetWindowLongPtrW.restype = ctypes.c_void_p
+        u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        u.CallWindowProcW.restype = LRESULT
+        u.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, wintypes.UINT]
+
+        class WINDOWPOS(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("hwndInsertAfter", wintypes.HWND), ("x", ctypes.c_int),
+                        ("y", ctypes.c_int), ("cx", ctypes.c_int), ("cy", ctypes.c_int), ("flags", wintypes.UINT)]
+        self._u, self._ct, self._WP = u, ctypes, WINDOWPOS
+
+        def proc(hwnd, msg, wp, lp):
+            if self.on and msg == self.WM_WINDOWPOSCHANGING and lp:
+                pos = ctypes.cast(lp, ctypes.POINTER(WINDOWPOS)).contents
+                if not pos.flags & self.SWP_NOZORDER:
+                    pos.hwndInsertAfter = self.HWND_BOTTOM
+            return u.CallWindowProcW(self._old, hwnd, msg, wp, lp)
+        self._proc = self.WNDPROC(proc)                 # 消えないように持っておく
+        self._old = u.SetWindowLongPtrW(self.hwnd, -4, ctypes.cast(self._proc, ctypes.c_void_p))   # GWLP_WNDPROC
+
+    def set(self, on):
+        self.on = on
+        if on:
+            self._u.SetWindowPos(self.hwnd, self.HWND_BOTTOM, 0, 0, 0, 0,
+                                 self.SWP_NOMOVE | self.SWP_NOSIZE | self.SWP_NOACTIVATE)
+
+
+def monitor_areas(root):
+    """つながっているモニターごとの作業領域（タスクバーを除いた範囲）。(左, 上, 右, 下) の並び"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+            out = []
+            proc_t = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC,
+                                        ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+            def cb(hmon, _hdc, _rect, _lp):
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                    r = mi.rcWork
+                    out.append((r.left, r.top, r.right, r.bottom))
+                return 1
+            ctypes.windll.user32.EnumDisplayMonitors(None, None, proc_t(cb), 0)
+            if out:
+                return out
+        except Exception:
+            pass
+    return [(0, 0, root.winfo_screenwidth(), root.winfo_screenheight())]
+
+
 # ---------- ウィジェット本体 ----------
 
 class CalendarWidget:
     def __init__(self, root, cfg, calendar_source, weather_fn, todo, holidays, now_fn=datetime.now,
-                 state_path=core.STATE_PATH, cache_path=CACHE_PATH, background=True):
+                 state_path=core.STATE_PATH, cache_path=CACHE_PATH, background=True, areas=None,
+                 config_path=core.CONFIG_PATH):
         self.root = root
         self.cfg = cfg
         self.cal_src = calendar_source
@@ -109,15 +283,22 @@ class CalendarWidget:
         self.state_path = state_path
         self.cache_path = cache_path
         self.background = background
+        self.areas = areas            # テストでモニターの並びを決めるとき用。None なら Windows に聞く
+        self.config_path = config_path
         self.q = queue.Queue()
         self.S = max(1.0, root.winfo_fpixels("1i") / 96.0)
         self.fonts = {}
         self.families = set(tkfont.families(root))
+        self.tw = Tweens(root, enabled=background)
+        self._caps = {}
+        self._imgs = {}
 
         now = now_fn()
         self.today = now.date()
         self.shown = date(self.today.year, self.today.month, 1)
         self.selected = None
+        self.due = ""                   # ToDo に付ける期日（YYYY-MM-DD）。小さなカレンダーで選ぶ
+        self.picker = None
         self.events = []               # 読めた予定（月をまたいで合わせたもの）
         self.months = {}               # {(年, 月): (予定, 読めなかった数, 読んだ時刻)}
         self.cal_error = None
@@ -127,20 +308,24 @@ class CalendarWidget:
         self._busy = set()
         self._sync_after = None
         self._last_clock = None
+        self._status_override = None
         self._load_cache()
         if calendar_source is None:
-            self.cal_error = "widget_config.json の calendar_ids にカレンダーIDを書いてください"
+            self.cal_error = "Add calendar IDs to widget_config.json"
 
         self.state = core.load_json(state_path, {}) if state_path else {}
         self._build_window()
         self._build_layout()
         self.render_all()
         if background:
+            self.root.attributes("-alpha", 0.0)       # 透明にしてから角を丸め、ふわっと出す
+            round_corners(self.root)
+            self.root.after(30, lambda: self.tw.fade_window(self.root, True, ms=260))
             self.root.after(150, self._poll)
             self.root.after(200, self.refresh_all)
             self.root.after(1000, self._tick)
 
-    # --- 寸法・文字 ---
+    # --- 寸法・文字・画像 ---
 
     def px(self, v):
         return int(round(v * self.S))
@@ -154,12 +339,22 @@ class CalendarWidget:
     def font(self, size, kind="ui", bold=False, strike=False):
         key = (size, kind, bold, strike)
         if key not in self.fonts:
-            fam = self.pick(NUM_FONTS if kind == "num" else (UI_FONTS_BOLD if bold else UI_FONTS))
+            if kind == "symbol":
+                fam = self.pick(SYMBOL_FONTS)
+            elif kind == "icon":
+                fam = self.pick(ICON_FONTS + SYMBOL_FONTS)
+            else:
+                fam = self.pick(NUM_FONTS if kind == "num" else (UI_FONTS_BOLD if bold else UI_FONTS))
             bold_by_name = "Semibold" in fam
             self.fonts[key] = tkfont.Font(root=self.root, family=fam, size=-self.px(size),
                                           weight="bold" if bold and not bold_by_name else "normal",
                                           overstrike=1 if strike else 0)
         return self.fonts[key]
+
+    def icon(self, name):
+        """アイコンの字。Windows のアイコン用フォントが無いときは、似た記号にする"""
+        has = any(f in self.families for f in ICON_FONTS)
+        return ICONS[name][0 if has else 1]
 
     def fit(self, text, font, width):
         """幅に収まらない文字は「…」で切る（tkinter の Label は自動では切らないため）"""
@@ -169,36 +364,64 @@ class CalendarWidget:
             text = text[:-1]
         return text + "…"
 
+    def img(self, key, make):
+        """作った画像は覚えておき、同じものは作り直さない"""
+        if key not in self._imgs:
+            self._imgs[key] = make()
+        return self._imgs[key]
+
+    def circle_img(self, size, fill=None, ring=None, ring_w=1.0, check=None, bg=None, scale=1.0):
+        bg = bg or C["bg"]
+        return self.img(("circle", size, fill, ring, ring_w, check, bg, round(scale, 3)),
+                        lambda: shapes.circle(self.root, size, bg, fill=fill, ring=ring, ring_w=ring_w, scale=scale,
+                                              check=check, check_w=max(1.4, self.px(1.7))))
+
+    def frames(self, a, b, make):
+        """色 a から b へ ANIM_STEPS 段の画像（触れたときの動き用）"""
+        return [make(shapes.lerp(a, b, i / ANIM_STEPS)) for i in range(ANIM_STEPS + 1)]
+
+    def screen_areas(self):
+        return self.areas or monitor_areas(self.root)
+
     # --- 窓 ---
 
     def _build_window(self):
         r = self.root
-        r.title("カレンダー")
+        r.title("Calendar")
         r.configure(bg=C["bg"])
         r.overrideredirect(True)
         self.W = self.px(self.cfg["width"])
         sh = r.winfo_screenheight()
         self.H = min(self.px(self.cfg["height"]), sh - self.px(60))
-        sw = r.winfo_screenwidth()
-        x = self.state.get("x", sw - self.W - self.px(24))
-        y = self.state.get("y", self.px(40))
-        x = min(max(0, int(x)), max(0, sw - self.px(80)))       # 画面の外に出ていたら戻す
-        y = min(max(0, int(y)), max(0, sh - self.px(80)))
+        # 前回の位置に出す。モニターが2台以上でも、そのモニターの上にあればそのまま（メインの左のモニターは x がマイナス）
+        areas = self.screen_areas()
+        main = core.area_at(0, 0, areas)
+        default = (main[2] - self.W - self.px(24), main[1] + self.px(40))
+        x, y = core.restore_pos(self.state.get("x"), self.state.get("y"), areas, default)
         r.geometry(f"{self.W}x{self.H}+{x}+{y}")
-        self.topmost = tk.BooleanVar(value=bool(self.state.get("topmost", False)))
-        r.attributes("-topmost", self.topmost.get())
+        # ピン留め（壁紙のすぐ上に固定）。はじめは留めておく（前の版の「最前面」の記録は使わない）
+        self.pinned = tk.BooleanVar(value=bool(self.state.get("pinned", True)))
+        r.attributes("-topmost", False)
+        self.desk = None
+        if self.background and sys.platform == "win32":
+            try:
+                self.desk = DesktopLevel(r)
+            except Exception:
+                self.desk = None
+        r.after_idle(self._apply_pin)
 
-        self.menu = tk.Menu(r, tearoff=0)
-        self.menu.add_command(label="今すぐ更新", command=lambda: self.refresh_all(force=True))
-        self.menu.add_checkbutton(label="最前面に固定", variable=self.topmost, command=self._toggle_top)
-        self.menu.add_command(label="今月に戻る", command=self.go_today)
-        self.menu.add_command(label="設定ファイルを開く", command=self._open_config)
-        self.menu.add_separator()
-        self.menu.add_command(label="終了", command=self.quit)
-        r.bind_all("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root))
+        # メニューは時計の右上の歯車から開く（右クリックでは開かない）。最前面の固定は歯車の左のピン
+        self.menu_panel = None
+        self.settings_win = None
+        self.today_panel = None
+        self.today_more = None
+        r.bind_all("<ButtonPress-1>", self._click_anywhere, add="+")
         r.bind_all("<ButtonPress-1>", self._drag_start, add="+")
         r.bind_all("<B1-Motion>", self._drag_move, add="+")
         r.bind_all("<ButtonRelease-1>", self._drag_end, add="+")
+        r.bind_all("<Escape>", self._escape, add="+")
+        r.bind("<Enter>", lambda e: self._pointer_in(True), add="+")
+        r.bind("<Leave>", lambda e: self.root.after(60, self._check_pointer), add="+")
         self._drag = None
 
     def _interactive(self, w):
@@ -209,7 +432,14 @@ class CalendarWidget:
         return False
 
     def _drag_start(self, e):
-        self._drag = None if self._interactive(e.widget) else (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
+        if not hasattr(e.widget, "winfo_toplevel") or e.widget.winfo_toplevel() is not self.root:
+            self._drag = None                      # 小さなカレンダーの上では動かさない
+            return
+        tags = self.icon_cv.gettags("current") if e.widget is self.icon_cv else ()
+        on_icon = "gear" in tags or "pin" in tags
+        # ピン留め中は、位置も動かさない
+        self._drag = None if (self.pinned.get() or on_icon or self._interactive(e.widget)) else (
+            e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
 
     def _drag_move(self, e):
         if self._drag:
@@ -223,26 +453,352 @@ class CalendarWidget:
     def _save_state(self):
         if not self.state_path:
             return
-        self.state.update(x=self.root.winfo_x(), y=self.root.winfo_y(), topmost=self.topmost.get())
+        self.state.pop("topmost", None)
+        self.state.update(x=self.root.winfo_x(), y=self.root.winfo_y(), pinned=self.pinned.get())
         try:
             core.save_json(self.state_path, self.state)
         except OSError:
             pass
 
-    def _toggle_top(self):
-        self.root.attributes("-topmost", self.topmost.get())
+    def toggle_pin(self, e=None):
+        """ピン：押すたびに、壁紙のすぐ上への固定／解除を切り替える（解除するとふつうの窓になる）"""
+        self.pinned.set(not self.pinned.get())
+        self._apply_pin()
+        if not self.pinned.get():
+            self.root.lift()                          # 解除したら、ほかの窓の前に出す
         self._save_state()
+        self._icons_apply()
 
-    def _open_config(self):
-        path = core.CONFIG_PATH
-        if hasattr(os, "startfile") and os.path.exists(path):
-            os.startfile(path)              # Windows のメモ帳などで開く
+    def _apply_pin(self):
+        if self.desk:
+            self.desk.set(self.pinned.get())
 
     def quit(self):
         self._save_state()
         self.root.destroy()
 
-    # --- 組み立て ---
+    def _click_anywhere(self, e):
+        """入力欄の外を押したら、入力欄から離れる（文字を入れる縦棒が残り続けないように）。
+           小さなカレンダーの外を押したら、それを閉じる"""
+        w = e.widget
+        if w is not self.e_title:
+            self.leave_entry()
+        try:
+            top = w.winfo_toplevel()
+        except (AttributeError, tk.TclError):
+            top = None
+        if self.picker and top is not self.picker and w is not self.due_cv:
+            self.close_picker()
+        on_gear = w is self.icon_cv and "gear" in self.icon_cv.gettags("current")
+        if self.menu_panel and top is not self.menu_panel and not on_gear:
+            self.close_menu()
+        if self.today_panel and top is not self.today_panel and w is not self.today_more:
+            self.close_today_panel()
+
+    def _escape(self, e=None):
+        self.close_picker()
+        self.close_menu()
+        self.close_today_panel()
+        self.leave_entry()
+
+    def leave_entry(self):
+        """入力欄から離れる。空なら「New task」の案内に戻す"""
+        e = self.e_title
+        try:
+            focused = self.root.focus_get()
+        except (KeyError, tk.TclError):            # メニューが開いているときなど
+            focused = None
+        if focused is e:
+            self.root.focus_set()
+        if not e.get() or (e.get() == e._placeholder and e.cget("fg") == C["sub"]):
+            e.delete(0, "end")
+            e.insert(0, e._placeholder)
+            e.configure(fg=C["sub"])
+
+    # --- ピンと歯車（マウスがウィジェットの上にあるときだけ見せる） ---
+
+    def _pointer_in(self, inside):
+        if not inside and (self.menu_panel or self.settings_win or self.today_panel):
+            return                                 # メニューや設定を開いているあいだは出したまま
+        self.tw.go(("icons", "show"), self._icons_show, inside, ms=180)
+
+    def _check_pointer(self):
+        try:
+            x, y = self.root.winfo_pointerxy()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            inside = rx <= x < rx + self.root.winfo_width() and ry <= y < ry + self.root.winfo_height()
+        except tk.TclError:
+            return
+        if not inside:
+            self._pointer_in(False)
+
+    def _icons_show(self, t):
+        self._icons_t = t
+        self._icons_apply()
+
+    def _icon_hover(self, name, t):
+        self._icons_hot[name] = t
+        self._icons_apply()
+
+    def _icons_apply(self):
+        """ピンは固定中ならオレンジ、そうでなければ灰色。触れると濃くなる。普段は地の色（見えない）"""
+        t = getattr(self, "_icons_t", 0.0)
+        pinned = self.pinned.get()
+        cv = self.icon_cv
+        for name in ("pin", "gear"):
+            if name == "pin" and pinned:
+                base, hot = C["accent"], C["accent_press"]
+            else:
+                base, hot = C["sub"], C["text"]
+            col = shapes.lerp(base, hot, self._icons_hot.get(name, 0.0))
+            cv.itemconfigure(name + "_t", fill=shapes.lerp(C["bg"], col, t))
+        cv.itemconfigure("pin_t", text=self.icon("pinned" if pinned else "pin"))
+
+    def open_menu(self, e=None):
+        """歯車の下に、ウィジェットと同じ見た目のメニューを出す"""
+        if self.menu_panel:
+            self.close_menu()
+            return
+        px = self.px
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        self.menu_panel = win
+        body = tk.Frame(win, bg=C["bg"])
+        body.pack(padx=px(6), pady=px(6))
+        items = [("refresh", "今すぐ更新", lambda: self.refresh_all(force=True)),
+                 ("calendar", "今月に戻る", self.go_today),
+                 ("settings", "設定", self.open_settings),
+                 None,
+                 ("quit", "終了", self.quit)]
+        for it in items:
+            if it is None:
+                tk.Frame(body, bg=C["line"], height=max(1, px(1))).pack(fill="x", pady=px(4), padx=px(8))
+                continue
+            self._menu_row(body, *it)
+        tk.Label(body, text="天気データ: Open-Meteo.com", bg=C["bg"], fg=C["faint"],
+                 font=self.font(9, "num"), anchor="w").pack(fill="x", padx=px(12), pady=(px(6), px(2)))
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        cv = self.icon_cv
+        x0, y0, x1, y1 = cv.bbox("gear")
+        ax1, ay0 = cv.winfo_rootx() + x1, cv.winfo_rooty() + y0
+        anchor = (ax1 - w, ay0, ax1, cv.winfo_rooty() + y1)       # 右端を歯車にそろえる
+        area = core.area_at(ax1, ay0, self.screen_areas())
+        x, y = core.popup_pos(anchor, (w, h), area, gap=px(4))
+        win.geometry(f"+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=120)
+
+    def _menu_row(self, parent, icon, text, action):
+        px = self.px
+        row = tk.Frame(parent, bg=C["bg"], cursor="hand2")
+        row.pack(fill="x")
+        ic = tk.Label(row, text=self.icon(icon), bg=C["bg"], fg=C["sub"], font=self.font(13, "icon"),
+                      width=2, cursor="hand2")
+        ic.pack(side="left", padx=(px(8), px(4)), pady=px(7))
+        lb = tk.Label(row, text=text, bg=C["bg"], fg=C["text"], font=self.font(12), anchor="w", width=12,
+                      cursor="hand2")
+        lb.pack(side="left", padx=(0, px(14)))
+        parts = (row, ic, lb)
+        key = ("menu", str(row))
+
+        def apply(t):
+            bg = shapes.lerp(C["bg"], C["hover"], t)
+            for w in parts:
+                w.configure(bg=bg)
+            ic.configure(fg=shapes.lerp(C["sub"], C["text"], t))
+
+        def run(_e):
+            self.close_menu()
+            action()
+        for w in parts:
+            w._interactive = True
+            w.bind("<Enter>", lambda e: self.tw.go(key, apply, True))
+            w.bind("<Leave>", lambda e: self._todo_leave(row, key, apply))
+            w.bind("<ButtonRelease-1>", run)
+        row.menu_text = text                      # テストで項目を確かめる用
+
+    def close_menu(self):
+        win, self.menu_panel = self.menu_panel, None
+        if win:
+            self.tw.fade_window(win, False, ms=100, then=win.destroy)
+            self._check_pointer()
+
+    # --- 設定画面（設定ファイルを、ウィジェットの中で書き換える） ---
+
+    def open_settings(self):
+        if self.settings_win:
+            self.settings_win.lift()
+            return
+        px = self.px
+        raw = core.load_json(self.config_path, {})
+        raw = raw if isinstance(raw, dict) else {}
+        cfg = dict(core.DEFAULTS, **{k: v for k, v in raw.items() if not k.startswith("_")})
+        ids = cfg.get("calendar_ids") or []
+        if isinstance(ids, str):
+            ids = [s for s in ids.replace(",", "\n").split("\n")]
+
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        self.settings_win = win
+        win.bind("<Escape>", lambda e: self.close_settings())
+        body = tk.Frame(win, bg=C["bg"])
+        body.pack(padx=px(22), pady=px(18), fill="both")
+        fw = px(330)
+
+        head = tk.Frame(body, bg=C["bg"])
+        head.pack(fill="x")
+        tk.Label(head, text="設定", bg=C["bg"], fg=C["text"], font=self.font(15, bold=True)).pack(side="left")
+        close = tk.Label(head, text="✕", bg=C["bg"], fg=C["sub"], font=self.font(12))
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self.close_settings())
+        self._hover_fg(close, "sub", "text")
+
+        def section(title, note=""):
+            row = tk.Frame(body, bg=C["bg"])
+            row.pack(fill="x", pady=(px(14), px(4)))
+            tk.Label(row, text=title, bg=C["bg"], fg=C["sub"], font=self.font(10, bold=True)).pack(side="left")
+            if note:
+                tk.Label(row, text=note, bg=C["bg"], fg=C["faint"], font=self.font(9)).pack(side="left", padx=px(8))
+
+        def field(parent, value, width=None, **pack):
+            e = tk.Entry(parent, bd=0, relief="flat", bg=C["bg"], fg=C["text"], insertbackground=C["text"],
+                         font=self.font(11), highlightthickness=max(1, px(1)), highlightbackground=C["faint"],
+                         highlightcolor=C["accent"], **({"width": width} if width else {}))
+            e.insert(0, value)
+            e.bind("<Button-1>", lambda _: e.focus_force(), add="+")
+            e.pack(**pack)
+            return e
+
+        def small(parent, text):
+            tk.Label(parent, text=text, bg=C["bg"], fg=C["sub"], font=self.font(10)).pack(side="left", padx=(0, px(4)))
+
+        section("カレンダー ID", "1行に1つ")
+        self.s_ids = tk.Text(body, height=3, width=1, bd=0, relief="flat", bg=C["bg"], fg=C["text"],
+                             insertbackground=C["text"], font=self.font(10, "num"), wrap="none",
+                             highlightthickness=max(1, px(1)), highlightbackground=C["faint"],
+                             highlightcolor=C["accent"], padx=px(4), pady=px(3))
+        self.s_ids.insert("1.0", "\n".join(str(i) for i in ids))
+        self.s_ids.bind("<Button-1>", lambda _: self.s_ids.focus_force(), add="+")
+        self.s_ids.pack(fill="x", ipady=0)
+        tk.Frame(body, bg=C["bg"], width=fw, height=1).pack()
+
+        section("天気の場所", "緯度・経度は Google マップで右クリックすると出ます")
+        row = tk.Frame(body, bg=C["bg"])
+        row.pack(fill="x")
+        small(row, "地名")
+        self.s_place = field(row, str(cfg.get("place_name", "")), width=8, side="left", ipady=px(3))
+        small(row, "  緯度")
+        self.s_lat = field(row, str(cfg.get("latitude", "")), width=8, side="left", ipady=px(3))
+        small(row, "  経度")
+        self.s_lon = field(row, str(cfg.get("longitude", "")), width=8, side="left", ipady=px(3))
+
+        section("ToDo の同期 URL", "空ならこの PC だけに保存")
+        self.s_url = field(body, str(cfg.get("todo_sync_url", "")), fill="x", ipady=px(3))
+        tk.Label(body, text="https://script.google.com/macros/s/…/exec の形（README 20-3）", bg=C["bg"],
+                 fg=C["faint"], font=self.font(9), anchor="w").pack(fill="x", pady=(px(3), 0))
+
+        section("ウィジェットの大きさ")
+        row = tk.Frame(body, bg=C["bg"])
+        row.pack(fill="x")
+        small(row, "幅")
+        self.s_w = field(row, str(cfg.get("width", "")), width=6, side="left", ipady=px(3))
+        small(row, "  高さ")
+        self.s_h = field(row, str(cfg.get("height", "")), width=6, side="left", ipady=px(3))
+
+        self.s_error = tk.Label(body, text="", bg=C["bg"], fg=C["accent_text"], font=self.font(10), anchor="w",
+                                justify="left", wraplength=fw)
+        self.s_error.pack(fill="x", pady=(px(12), 0))
+
+        # 保存すると、ウィジェットを起動し直して反映する
+        btns = tk.Frame(body, bg=C["bg"])
+        btns.pack(fill="x", pady=(px(8), 0))
+        bw, bh, radius = px(96), px(32), px(9)
+        save = tk.Canvas(btns, width=bw, height=bh, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        save._interactive = True
+        frames = self.frames(C["accent"], C["accent_hover"],
+                             lambda c: shapes.rrect(self.root, bw, bh, radius, C["bg"], fill=c))
+        item = save.create_image(0, 0, anchor="nw", image=frames[0])
+        save.create_text(bw / 2, bh / 2, text="保存して反映", fill=C["today_text"], font=self.font(11, bold=True))
+        save.pack(side="right")
+        skey = ("settings", "save")
+        sapply = lambda t: save.itemconfigure(item, image=frames[int(round(t * ANIM_STEPS))])
+        save.bind("<Enter>", lambda e: self.tw.go(skey, sapply, True))
+        save.bind("<Leave>", lambda e: self.tw.go(skey, sapply, False))
+        save.bind("<ButtonRelease-1>", lambda e: self.save_settings())
+        cancel = tk.Label(btns, text="キャンセル", bg=C["bg"], fg=C["sub"], font=self.font(11))
+        cancel.pack(side="right", padx=px(16))
+        cancel.bind("<Button-1>", lambda e: self.close_settings())
+        self._hover_fg(cancel, "sub", "text")
+        tk.Label(body, text="設定ファイル: widget\\widget_config.json", bg=C["bg"], fg=C["faint"],
+                 font=self.font(9), anchor="w").pack(fill="x", pady=(px(12), 0))
+
+        # ウィジェットと同じモニターの、ウィジェットの上の真ん中に出す
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        cx = self.root.winfo_rootx() + self.root.winfo_width() // 2
+        cy = self.root.winfo_rooty() + px(60)
+        area = core.area_at(cx, cy, self.screen_areas())
+        x, y = core.popup_pos((cx - w // 2, cy, cx + w // 2, cy), (w, h), area)
+        win.geometry(f"+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=140)
+
+    def settings_values(self):
+        """設定画面に書いた値（数字は数字にする。だめなら ConfigError）"""
+        def num(e, name, kind):
+            v = e.get().strip()
+            try:
+                return kind(v)
+            except ValueError:
+                raise core.ConfigError(f"{name}は数字で書いてください（例: {'35.68' if kind is float else '560'}）")
+        ids = [s.strip() for s in self.s_ids.get("1.0", "end").splitlines() if s.strip()]
+        return {"calendar_ids": ids, "place_name": self.s_place.get().strip(),
+                "latitude": num(self.s_lat, "緯度", float), "longitude": num(self.s_lon, "経度", float),
+                "todo_sync_url": self.s_url.get().strip(),
+                "width": num(self.s_w, "幅", int), "height": num(self.s_h, "高さ", int)}
+
+    def save_settings(self):
+        try:
+            core.save_config(self.settings_values(), self.config_path)
+        except core.ConfigError as e:
+            self.s_error.configure(text=str(e))
+            return False
+        self.close_settings()
+        self.restart()
+        return True
+
+    def close_settings(self):
+        win, self.settings_win = self.settings_win, None
+        if win:
+            self.tw.fade_window(win, False, ms=100, then=win.destroy)
+            self._check_pointer()
+
+    def restart(self):
+        """設定を反映するため、ウィジェットを起動し直す（位置などは覚えておく）"""
+        self._save_state()
+        if not self.background:
+            self.restarted = True                  # テストでは起動し直さない
+            return
+        import subprocess
+        subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=core.ROOT)
+        self.root.destroy()
+
+    # --- 組み立て（iPhone 版のように、白地に細い線で区切るだけ） ---
 
     def _frame(self, parent, w, h, **kw):
         f = tk.Frame(parent, bg=C["bg"], width=w, height=h, **kw)
@@ -257,45 +813,56 @@ class CalendarWidget:
         px = self.px
         outer = tk.Frame(self.root, bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
         outer.pack(fill="both", expand=True)
+        self.outer = outer
         pad = px(18)
-        gap = px(16)
+        pad_y = px(28)       # 上下の余白は左右より少し広く
+        # 罫線と中身のあいだは、縦の線も横の線も、どこでもこの1つの幅にそろえる
+        self.sp = gap = px(14)
         inner_w = self.W - pad * 2 - px(2)
-        inner_h = self.H - pad * 2 - px(2)
-        self.footer_h = px(16)
-        body_h = inner_h - self.footer_h - px(6)
+        inner_h = self.H - pad_y * 2 - px(2)
         self.LW = int((inner_w - gap * 2 - 1) * 0.56)
         self.RW = inner_w - gap * 2 - 1 - self.LW
-        hr_gap = px(12)
-        self.tile_h = px(76)
-        self.today_h = px(132)
-        self.cal_h = px(304)
-        self.detail_h = max(px(60), body_h - self.tile_h - self.today_h - self.cal_h - (hr_gap * 2 + 1) * 3)
+        self.todo_x = pad + self.LW + gap * 2 + 1      # 右の列の左端（外枠の中での位置）
+        hr_gap = gap
+        # 上：日付・天気の帯（横幅いっぱい）→ 横線 → 左右2つの列
+        # 帯の高さは文字の高さぶんだけ。上下の余白は、ほかの欄と同じく外枠の余白と罫線の間隔にまかせる
+        cb = self.cap(self.band_font(60, bold=True))
+        self.band_lead = px(5)                                          # 文字の上下にある、ほかの欄と同じくらいのすき間
+        desc = self.band_font(19, bold=True).metrics("descent")        # 曜日の y などの下にはみ出す部分
+        self.tile_h = self.band_lead + cb + desc + self.band_lead
+        body_h = inner_h - self.tile_h - 1 - hr_gap * 2
+        # 左の列：今日の予定は1件、UPCOMING は3件ちょうど（3件目の下端が欄の下端）。残りはカレンダー
+        self.today_h = self._events_height(1)
+        self.detail_h = self._events_height(3)
+        self.cal_h = body_h - self.today_h - self.detail_h - (hr_gap * 2 + 1) * 2
+
+        self.tiles = self._frame(outer, inner_w, self.tile_h)
+        self.tiles.pack(padx=pad, pady=(pad_y, 0), anchor="nw")
+        tk.Frame(outer, bg=C["line"], width=inner_w, height=max(1, px(1))).pack(padx=pad, pady=hr_gap, anchor="nw")
 
         body = tk.Frame(outer, bg=C["bg"])
-        body.pack(padx=pad, pady=(pad, 0), anchor="nw")
+        body.pack(padx=pad, anchor="nw")
         left = self._frame(body, self.LW, body_h)
         left.pack(side="left")
         tk.Frame(body, bg=C["line"], width=max(1, px(1)), height=body_h).pack(side="left", padx=gap)
         right = self._frame(body, self.RW, body_h)
         right.pack(side="left")
+        self._gap = gap
 
         # 左の列
-        self.tiles = self._frame(left, self.LW, self.tile_h)
-        self.tiles.pack()
-        self._hline(left, self.LW).pack(pady=hr_gap)
         self.today_box = self._frame(left, self.LW, self.today_h)
         self.today_box.pack()
         self._hline(left, self.LW).pack(pady=hr_gap)
-        self.cal_cv = tk.Canvas(left, width=self.LW, height=self.cal_h, bg=C["bg"], highlightthickness=0)
+        self.cal_cv = tk.Canvas(left, width=self.LW, height=self.cal_h, bg=C["bg"], highlightthickness=0, bd=0)
         self.cal_cv._interactive = True
         self.cal_cv.pack()
         self._hline(left, self.LW).pack(pady=hr_gap)
         self.detail_box = self._frame(left, self.LW, self.detail_h)
         self.detail_box.pack()
 
-        # 右の列：時計は「日付・天気＋今日の予定」と同じ高さ、TODO は残り
-        clock_h = self.tile_h + hr_gap * 2 + 1 + self.today_h
-        self.clock_cv = tk.Canvas(right, width=self.RW, height=clock_h, bg=C["bg"], highlightthickness=0)
+        # 右の列：時計は TODAY と同じ高さ（下の横線が左右でそろう）。数字はこの欄の真ん中。残りは ToDo
+        clock_h = self.today_h
+        self.clock_cv = tk.Canvas(right, width=self.RW, height=clock_h, bg=C["bg"], highlightthickness=0, bd=0)
         self.clock_cv.pack()
         self._hline(right, self.RW).pack(pady=hr_gap)
         todo_h = body_h - clock_h - hr_gap * 2 - 1
@@ -303,22 +870,63 @@ class CalendarWidget:
         self.todo_box.pack()
         self._build_todo(todo_h)
 
-        foot = self._frame(outer, inner_w, self.footer_h)
-        foot.pack(padx=pad, pady=(px(6), 0), anchor="nw")
-        self.foot_left = tk.Label(foot, bg=C["bg"], fg=C["sub"], font=self.font(10), anchor="w")
-        self.foot_left.pack(side="left")
-        tk.Label(foot, text="天気: Open-Meteo.com", bg=C["bg"], fg=C["sub"], font=self.font(9)).pack(side="right")
+        # ピンと歯車は、窓の右上の角（触れたときだけ出る）
+        self._build_gear()
+        # 困ったことがあるときだけの一行は、下の余白の中に重ねて出す（ふだんは場所を取らない）
+        self.foot_left = tk.Label(outer, bg=C["bg"], fg=C["accent_text"], font=self.font(9), anchor="w",
+                                  bd=0, padx=0, pady=0)
+        self.foot_left.place(x=pad, rely=1.0, y=-max(1, px(1)), anchor="sw")
+
+    def _build_gear(self):
+        """窓の右上の角に、ピン（壁紙のすぐ上に固定）と歯車（メニュー）を置く"""
+        s = self.px(26)                            # 天気の文字に重ならないよう、角に小さめに
+        w = 2 * s
+        cv = tk.Canvas(self.outer, width=w, height=s, bg=C["bg"], highlightthickness=0, bd=0)
+        cv.place(relx=1.0, x=-self.px(6), y=self.px(5), anchor="ne")
+        tk.Misc.lift(cv)                           # Canvas.lift は中の図形用なので、窓の重なりはこちらで
+        self.icon_cv = cv
+        self._icons_hot = {}
+        for name, x0, action in (("pin", w - 2 * s, self.toggle_pin), ("gear", w - s, self.open_menu)):
+            cv.create_rectangle(x0, 0, x0 + s, s, outline="", fill=C["bg"], tags=(name,))
+            cv.create_text(x0 + s / 2, s / 2, text=self.icon(name), fill=C["bg"], font=self.font(14, "icon"),
+                           tags=(name + "_t",), state="disabled")
+            cv.tag_bind(name, "<Enter>", lambda e, n=name: (cv.configure(cursor="hand2"), self.tw.go(
+                ("icon", n), lambda t, n=n: self._icon_hover(n, t), True)))
+            cv.tag_bind(name, "<Leave>", lambda e, n=name: (cv.configure(cursor=""), self.tw.go(
+                ("icon", n), lambda t, n=n: self._icon_hover(n, t), False)))
+            cv.tag_bind(name, "<ButtonRelease-1>", lambda e, a=action: a())
+        self._icons_apply()
 
     def _label(self, parent, text, size, color="text", bold=False, kind="ui", **kw):
         return tk.Label(parent, text=text, bg=C["bg"], fg=C[color], font=self.font(size, kind, bold), **kw)
 
+    def _events_height(self, n):
+        """見出し＋予定 n 件を並べたときの高さ（実際に組んで測る）"""
+        probe = tk.Frame(self.root, bg=C["bg"])
+        self._section_head(probe, "UPCOMING")
+        for _ in range(n):
+            self._event_row(probe, "予定 Ag", "Tomorrow  18:00–20:00", False, False, self.px(200))
+        probe.update_idletasks()
+        h = probe.winfo_reqheight()
+        probe.destroy()
+        return h
+
     def _section_head(self, parent, left, right="", right_color="sub"):
         row = tk.Frame(parent, bg=C["bg"])
         row.pack(fill="x")
-        self._label(row, left, 10, "sub", bold=True).pack(side="left")
+        self._label(row, left, 10, "sub", bold=True, kind="num").pack(side="left")
         if right:
-            self._label(row, right, 10, right_color).pack(side="right")
+            self._label(row, right, 10, right_color, kind="num").pack(side="right")
         return row
+
+    def _hover_fg(self, label, base, hot):
+        """文字の色を、触れたら hot に、離れたら base に、ふわっと変える"""
+        label._interactive = True
+        label.configure(cursor="hand2")
+        key = ("fg", str(label))
+        set_fg = lambda t: label.configure(fg=shapes.lerp(C[base], C[hot], t))
+        label.bind("<Enter>", lambda e: self.tw.go(key, set_fg, True), add="+")
+        label.bind("<Leave>", lambda e: self.tw.go(key, set_fg, False), add="+")
 
     # --- 描画 ---
 
@@ -331,72 +939,165 @@ class CalendarWidget:
         self.render_todo()
         self.render_footer()
 
+    def cap(self, font):
+        """字の「上端（大文字・数字のてっぺん）から基準線まで」の高さ。Windows では字の形から正確に測る"""
+        key = str(font)
+        if key in self._caps:
+            return self._caps[key]
+        pix = abs(int(font.cget("size")))
+        h = None
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class GM(ctypes.Structure):
+                    _fields_ = [("bx", wintypes.UINT), ("by", wintypes.UINT), ("ox", ctypes.c_long),
+                                ("oy", ctypes.c_long), ("cx", ctypes.c_short), ("cy", ctypes.c_short)]
+
+                class MAT2(ctypes.Structure):
+                    _fields_ = [("v", ctypes.c_short * 8)]
+                gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+                gdi.CreateFontW.restype = wintypes.HANDLE
+                gdi.SelectObject.restype = wintypes.HANDLE
+                gdi.SelectObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+                gdi.DeleteObject.argtypes = [wintypes.HANDLE]
+                user.GetDC.restype = wintypes.HANDLE
+                user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HANDLE]
+                gdi.GetGlyphOutlineW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                                                 wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+                act = font.actual()
+                hf = gdi.CreateFontW(-pix, 0, 0, 0, 700 if act["weight"] == "bold" else 400, 0, 0, 0, 1, 0, 0, 4, 0,
+                                     act["family"])
+                dc = user.GetDC(None)
+                prev = gdi.SelectObject(dc, hf)
+                mat = MAT2()
+                mat.v[1] = 1
+                mat.v[7] = 1                         # 拡大縮小なし
+                tops = []
+                for ch in "0H":
+                    gm = GM()
+                    if gdi.GetGlyphOutlineW(dc, ord(ch), 0, ctypes.byref(gm), 0, None, ctypes.byref(mat)) != 0xFFFFFFFF:
+                        tops.append(gm.oy)
+                gdi.SelectObject(dc, prev)
+                gdi.DeleteObject(hf)
+                user.ReleaseDC(None, dc)
+                if tops and max(tops) > 0:
+                    h = max(tops)
+            except Exception:
+                h = None
+        self._caps[key] = h or round(pix * 0.7)
+        return self._caps[key]
+
+    def _text_at(self, cv, x, baseline, text, font, color, anchor="w", **kw):
+        """基準線（字の下の線）の位置を決めて字を置く"""
+        y = baseline - font.metrics("ascent")
+        return cv.create_text(x, y, text=text, font=font, fill=C[color] if color in C else color,
+                              anchor={"w": "nw", "e": "ne", "c": "n"}[anchor], **kw)
+
+    def _stack(self, cv, x, top, bottom, lines, anchor="w"):
+        """何行かの字を、1行目のてっぺんを top、最後の行の基準線を bottom にそろえ、行の間を等しく並べる"""
+        caps = [self.cap(f) for _, f, _ in lines]
+        if len(lines) == 1:
+            base = [bottom]
+        else:
+            gap = (bottom - top - sum(caps)) / (len(lines) - 1)
+            base, y = [], top
+            for c in caps:
+                y += c
+                base.append(y)
+                y += gap
+        for (text, f, color), b in zip(lines, base):
+            if isinstance(text, list):              # 記号と文字を並べた行：[(字, フォント), …]
+                xx = x
+                mid = b - self.cap(f) / 2               # 記号は、字の高さの真ん中にそろえる
+                for t, rf in text:
+                    if rf is None:                      # アイコンの字（Segoe Fluent Icons）
+                        ic = self.font(11, "icon")
+                        cv.create_text(xx, mid, text=t, font=ic, fill=C[color], anchor="w")
+                        xx += ic.measure(t) + self.px(3)
+                    else:
+                        self._text_at(cv, xx, b, t, rf, color)
+                        xx += rf.measure(t)
+            else:
+                self._text_at(cv, x, b, text, f, color, anchor)
+
     def render_tiles(self):
+        """日付と天気の帯。大きな数字のてっぺんと基準線に、横の文字の1行目のてっぺん・最後の行の基準線をそろえる"""
         for w in self.tiles.winfo_children():
             w.destroy()
         px = self.px
-        half = (self.LW - px(25)) // 2
-        dt = self._frame(self.tiles, half, self.tile_h)
+        H = self.tile_h
+        dt = tk.Canvas(self.tiles, width=self.LW, height=H, bg=C["bg"], highlightthickness=0, bd=0)
         dt.pack(side="left")
-        tk.Frame(self.tiles, bg=C["line"], width=max(1, px(1)), height=self.tile_h - px(8)).pack(side="left", padx=px(12))
-        wt = self._frame(self.tiles, self.LW - half - px(25), self.tile_h)
+        tk.Frame(self.tiles, bg=C["line"], width=max(1, px(1)), height=H).pack(side="left", padx=self.sp)
+        wt = tk.Canvas(self.tiles, width=self.RW, height=H, bg=C["bg"], highlightthickness=0, bd=0)
         wt.pack(side="left")
+        self.tiles_cv = (dt, wt)
 
-        # 日付
+        big = self.band_font(60, bold=True)
+        cb = self.cap(big)
+        T = self.band_lead
+        B = T + cb
+
+        # 日付：左に「2026」と「12」を左寄せで2段 → 大きな日 → 曜日（てっぺん・基準線は大きな日にそろえる）
         d = self.today
-        top = tk.Frame(dt, bg=C["bg"])
-        top.pack(anchor="w", fill="x")
-        self._label(top, str(d.day), 34, "text", bold=True, kind="num").pack(side="left", anchor="s")
-        col = tk.Frame(top, bg=C["bg"])
-        col.pack(side="left", padx=(px(8), 0), anchor="s", pady=(0, px(5)))
-        self._label(col, WEEK_JA[d.weekday()] + "曜日", 13, "text", bold=True).pack(anchor="w")
-        self._label(col, f"{d.year}年{d.month}月", 11, "sub").pack(anchor="w")
-        hol = self.holidays.get(d)
-        if hol:
-            self._label(dt, self.fit(hol, self.font(11, bold=True), half), 11, "accent_text", bold=True).pack(anchor="w")
-
-        # 天気
+        f_year, f_md = self.band_font(17), self.band_font(34, bold=True)
+        md, year = str(d.month), str(d.year)
+        sw = max(f_md.measure(md), f_year.measure(year))
+        self._stack(dt, 0, T, B, [(year, f_year, "sub"), (md, f_md, "text")])
+        # 月と日のあいだに、日付の高さいっぱいの斜めの線（「2026」のてっぺんから「12」の基準線まで）
+        sl = round(cb * 0.32)
+        x0 = sw + px(10)
+        dt.create_line(x0, B, x0 + sl, T, fill=C["sub"], width=max(1.5, px(2)), capstyle="round")
+        day = str(d.day)
+        x = x0 + sl + px(10)
+        self._text_at(dt, x, B, day, big, "text")
+        x += big.measure(day) + px(16)
+        f_wd = self.band_font(19, bold=True)        # 曜日は太さはそのまま、灰色で控えめに
+        self._text_at(dt, x, B, self.fit(WEEK_EN[d.weekday()], f_wd, self.LW - x), f_wd, "sub")
+        # 天気：アイコン・気温（日付と同じ大きさ）｜1行目 天気の名前、2行目 最高/最低・降水確率、3行目 日の出〜日の入り（ラベルは記号）
         w = self.weather
+        f_name = self.font(11, bold=True)
+        f_info = self.band_font(11)
+        # 右の文字は2行。行の間隔は3行のときと同じにして、下の行を大きな数字の基準線にそろえる（上を空ける）
+        top2 = T + round((B - T - self.cap(f_name)) / 2)
         if not w:
-            self._label(wt, "天気", 10, "sub", bold=True).pack(anchor="w")
-            self._label(wt, "天気を取得できません" if self.weather_error else "読み込み中…", 12, "text").pack(anchor="w", pady=(px(4), 0))
-            if self.weather_error:
-                self._label(wt, "通信できませんでした", 10, "sub").pack(anchor="w")
+            self._stack(wt, 0, top2, B, [("天気", f_name, "sub"),
+                                      ("取得できません" if self.weather_error else "読み込み中…", self.font(12), "sub")])
             return
-        kind, label = core.weather_kind(w.get("code"))
-        top = tk.Frame(wt, bg=C["bg"])
-        top.pack(anchor="w", fill="x")
-        icon = tk.Canvas(top, width=px(28), height=px(28), bg=C["bg"], highlightthickness=0)
-        draw_weather_icon(icon, 0, 0, px(28), kind, C["text"])
-        icon.pack(side="left", anchor="s", pady=(0, px(4)))
+        kind, _ = core.weather_kind(w.get("code"))
+        draw_weather_icon(wt, 0, T, cb, kind, C["text"])
         temp = w.get("temp")
-        self._label(top, f"{round(temp)}°" if isinstance(temp, (int, float)) else "–°", 30, "text", bold=True,
-                    kind="num").pack(side="left", padx=(px(6), 0))
-        self._label(wt, label, 12, "text", bold=True).pack(anchor="w")
-        day = (w.get("daily") or {}).get(self.today.isoformat())
-        sub = ""
-        if day and day.get("max") is not None and day.get("min") is not None:
-            sub = f"{round(day['max'])}° / {round(day['min'])}°"
-            if day.get("pop") is not None:
-                sub += f" · 降水 {day['pop']}%"
-        place = self.cfg.get("place_name") or ""
-        if w.get("stale"):
-            t = datetime.fromtimestamp(w.get("fetched_at", 0))
-            place = f"前回 {t.hour}:{t.minute:02d}"
-        line = " · ".join(x for x in (sub, place) if x)
-        self._label(wt, self.fit(line, self.font(10), self.LW - half - px(25)), 10, "sub").pack(anchor="w")
-
-    def _event_row(self, parent, title, when, strong, faded, width):
+        t_text = f"{round(temp)}°" if isinstance(temp, (int, float)) else "–°"
+        tx = cb + px(8)
+        self._text_at(wt, tx, B, t_text, big, "text")
+        ix = tx + big.measure(t_text) + px(12)
+        room = self.RW - ix
+        dd = (w.get("daily") or {}).get(self.today.isoformat()) or {}
+        lines = [(self.fit(core.weather_name_ja(w.get("code")), f_name, room), f_name, "text")]
+        # ラベルは記号で：温度計＝最高/最低、しずく＝降水確率（Windows のアイコンの字）
+        has_icons = any(fm in self.families for fm in ICON_FONTS)
+        thermo, drop = ("", "") if has_icons else ("", "☂")
+        second = []
+        if dd.get("max") is not None and dd.get("min") is not None:
+            second += [(thermo, None), (f"{round(dd['max'])}°/{round(dd['min'])}°   ", f_info)]
+        if dd.get("pop") is not None:
+            second += [(drop, None), (f"{dd['pop']}%", f_info)]
+        if second:
+            lines.append((second, f_info, "sub"))
+        self._stack(wt, ix, top2, B, lines)
+    def _event_row(self, parent, title, when, strong, faded, width, top=None):
         px = self.px
         row = tk.Frame(parent, bg=C["bg"])
-        row.pack(fill="x", pady=(px(7), 0))
+        row.pack(fill="x", pady=(px(9) if top is None else top, 0))
         bar = tk.Frame(row, bg=C["accent"] if strong else C["faint"], width=px(3), height=px(30))
         bar.pack(side="left", fill="y")
         col = tk.Frame(row, bg=C["bg"])
-        col.pack(side="left", padx=(px(8), 0), fill="x")
+        col.pack(side="left", padx=(px(9), 0), fill="x")
         tf = self.font(13, bold=True)
         self._label(col, self.fit(title, tf, width - px(12)), 13, "sub" if faded else "text", bold=True).pack(anchor="w")
-        self._label(col, self.fit(when, self.font(11), width - px(12)), 11, "sub").pack(anchor="w")
+        self._label(col, self.fit(when, self.font(11, "num"), width - px(12)), 11, "sub", kind="num").pack(anchor="w")
 
     def day_events(self, d):
         return core.events_by_day(self.events, d, d).get(d, [])
@@ -408,80 +1109,206 @@ class CalendarWidget:
         now = self.now_fn().astimezone()
         evs = self.day_events(self.today)
         loaded = self._month_loaded(self.today)
-        self._section_head(box, "TODAY", f"{len(evs)}件" if evs else "")
+        head = self._section_head(box, "TODAY")
+        self.today_more = None
+        if len(evs) > 1:
+            # ほかにも予定があるときだけ「+2」のように出す。押すと今日の予定を全部並べた欄が重なって開く
+            more = self._label(head, f"+{len(evs) - 1}", 10, "accent_text", bold=True, kind="num")
+            more.pack(side="right")
+            more.bind("<ButtonRelease-1>", lambda e: self.toggle_today_panel())
+            self._hover_fg(more, "accent_text", "accent")
+            self.today_more = more
+        if self.today_panel:
+            self._fill_today_panel()               # 開いているあいだに予定が変わったら中身も描き直す
         if not evs:
-            msg = "予定はありません" if loaded else ("予定を読めません" if self.cal_error else "読み込み中…")
-            self._label(box, msg, 13, "sub", bold=True).pack(anchor="w", pady=(self.px(8), 0))
+            msg = "No events" if loaded else ("Can't load events" if self.cal_error else "Loading…")
+            self._label(box, msg, 13, "sub", kind="num").pack(anchor="w", pady=(self.px(9), 0))
             return
-        # 進行中か、これからの最初の予定を強調する
+        # 出すのは1件だけ：進行中か、次に始まる予定（全部終わっていたら最後の予定を薄く）
+        upcoming = [e for e in evs if e["all_day"] or e["end"] > now]
+        e = upcoming[0] if upcoming else sorted(evs, key=core.sort_key)[-1]
+        ended = not upcoming
+        self._event_row(box, e["title"], core.when_text(e, self.today, now), not ended, ended, self.LW)
+
+    # --- 今日の予定を全部並べる欄（TODAY の「+N」を押すと、TODAY に重なって開く） ---
+
+    def toggle_today_panel(self):
+        if self.today_panel:
+            self.close_today_panel()
+        else:
+            self.open_today_panel()
+
+    def open_today_panel(self):
+        px = self.px
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        self.today_panel = win
+        self.today_panel_body = tk.Frame(win, bg=C["bg"])
+        self.today_panel_body.pack(padx=px(14), pady=(px(10), px(14)), fill="both")
+        self._fill_today_panel()
+        win.update_idletasks()
+        # TODAY の欄にぴったり重ねる（枠と余白のぶん、少し外側から）
+        b = self.today_box
+        x = b.winfo_rootx() - px(14) - max(1, px(1))
+        y = b.winfo_rooty() - px(10) - max(1, px(1))
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        area = core.area_at(b.winfo_rootx(), b.winfo_rooty(), self.screen_areas())
+        x, y = core.popup_pos((x, y, x + w, y), (w, h), area)
+        win.geometry(f"+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=120)
+
+    def _fill_today_panel(self):
+        body = self.today_panel_body
+        for w in body.winfo_children():
+            w.destroy()
+        now = self.now_fn().astimezone()
+        evs = sorted(self.day_events(self.today), key=core.sort_key)
         upcoming = [e for e in evs if e["all_day"] or e["end"] > now]
         strong = upcoming[0] if upcoming else None
-        rows = 3
-        shown = evs if len(evs) <= rows else (upcoming + [e for e in evs if e not in upcoming])[:rows]
-        shown.sort(key=core.sort_key)
-        for e in shown:
+        head = self._section_head(body, "TODAY")
+        self._label(head, f"{len(evs)}", 10, "sub", kind="num").pack(side="left", padx=(self.px(8), 0))
+        close = self._label(head, "✕", 11, "sub")
+        close.pack(side="right")
+        close.bind("<ButtonRelease-1>", lambda e: self.close_today_panel())
+        self._hover_fg(close, "sub", "text")
+        if not evs:
+            self._label(body, "No events", 13, "sub", kind="num").pack(anchor="w", pady=(self.px(8), 0))
+            return
+        for e in evs:
             ended = (not e["all_day"]) and e["end"] <= now
-            self._event_row(box, e["title"], core.when_text(e, self.today, now), e is strong, ended, self.LW)
-        if len(evs) > rows:
-            self._label(box, f"ほか {len(evs) - rows}件", 10, "sub").pack(anchor="e")
+            self._event_row(body, e["title"], core.when_text(e, self.today, now), e is strong, ended, self.LW)
+        tk.Frame(body, bg=C["bg"], width=self.LW, height=1).pack()
 
-    def render_calendar(self):
-        cv = self.cal_cv
-        cv.delete("all")
+    def close_today_panel(self):
+        win, self.today_panel = self.today_panel, None
+        if win:
+            self.tw.fade_window(win, False, ms=100, then=win.destroy)
+            self._check_pointer()
+    def _canvas_hover_text(self, cv, tag, base, hot):
+        key = ("cvtext", str(cv), tag)
+        apply = lambda t: cv.itemconfigure(tag + "_t", fill=shapes.lerp(C[base], C[hot], t))
+        cv.tag_bind(tag, "<Enter>", lambda e: (cv.configure(cursor="hand2"), self.tw.go(key, apply, True)))
+        cv.tag_bind(tag, "<Leave>", lambda e: (cv.configure(cursor=""), self.tw.go(key, apply, False)))
+
+    def _draw_month(self, cv, first, width, height, top_y, pick_mode=False):
+        """月の表を描く（本体のカレンダーと、期日を選ぶ小さなカレンダーで共通）"""
         px = self.px
-        W = self.LW
-        y = 0
-        first = self.shown
-        cv.create_text(0, y, anchor="nw", text=f"{first.year} {first.month}", fill=C["sub"], font=self.font(10, bold=True))
-        # 月の移動（‹ ›）と、今月に戻る
-        nav_y = y + px(6)
-        for tag, x, text in (("prev", W - px(46), "‹"), ("next", W - px(8), "›")):
-            cv.create_text(x, nav_y, text=text, fill=C["sub"], font=self.font(16), tags=(tag,))
-            cv.create_rectangle(x - px(14), nav_y - px(11), x + px(14), nav_y + px(11), outline="", fill="", tags=(tag,))
-        cv.tag_bind("prev", "<Button-1>", lambda e: self.move_month(-1))
-        cv.tag_bind("next", "<Button-1>", lambda e: self.move_month(1))
-        if (first.year, first.month) != (self.today.year, self.today.month):
-            cv.create_text(W - px(64), nav_y, anchor="e", text="今月", fill=C["accent_text"], font=self.font(10, bold=True),
-                           tags=("home",))
-            cv.tag_bind("home", "<Button-1>", lambda e: self.go_today())
-
-        y += px(26)
-        col_w = W / 7.0
+        col_w = width / 7.0
         for i, ch in enumerate(WEEK_HEAD):
-            cv.create_text(col_w * i + col_w / 2, y, text=ch, fill=C["sub"], font=self.font(10), anchor="n")
-        y += px(20)
-
+            cv.create_text(col_w * i + col_w / 2, top_y, text=ch, fill=C["sub"], font=self.font(10, "num"), anchor="n")
+        y = top_y + px(24)
         weeks = pycal.Calendar(firstweekday=6).monthdatescalendar(first.year, first.month)
-        row_h = (self.cal_h - y) / 6.0
-        table = core.events_by_day(self.events, weeks[0][0], weeks[-1][-1])
-        wx = (self.weather or {}).get("daily") or {}
-        num = px(22)
+        # その月の週の数で高さを割り、行のあいだにゆとりを持たせる（下に空きを残さない）
+        if pick_mode:
+            row_h = (height - y) / max(5, len(weeks))
+        else:
+            ink = px(22) + px(6)                    # 1行の丸と、その下の点まで
+            row_h = (height - y - ink) / max(1, len(weeks) - 1)
+        table = {} if pick_mode else core.events_by_day(self.events, weeks[0][0], weeks[-1][-1])
+        num = px(23) if pick_mode else px(22)
+        cell_w = int(min(col_w - px(4), num + px(16)))
+        cell_h = num + px(4)
+        radius = px(7)
+        hover_frames = self.img(("hoverr", cell_w, cell_h), lambda: self.frames(
+            C["bg"], C["day_hover"], lambda c: shapes.rrect(self.root, cell_w, cell_h, radius, C["bg"], fill=c)))
+        due = self.due
         for wi, week in enumerate(weeks):
             for di, d in enumerate(week):
                 cx = col_w * di + col_w / 2
                 top = y + wi * row_h
-                tag = "d" + d.isoformat()
-                cv.create_rectangle(col_w * di, top, col_w * (di + 1), top + row_h, outline="", fill="", tags=(tag,))
-                cv.tag_bind(tag, "<Button-1>", lambda e, d=d: self.select(d))
+                tag = ("p" if pick_mode else "d") + d.isoformat()
                 if d.month != first.month:
                     continue                       # 前後の月の日は出さない（iPhone 版のように、すっきり）
                 is_today = d == self.today
-                if is_today:
-                    cv.create_oval(cx - num / 2, top, cx + num / 2, top + num, fill=C["accent"], outline="", tags=(tag,))
-                if self.selected == d and not is_today:
-                    cv.create_oval(cx - num / 2, top, cx + num / 2, top + num, outline=C["text"], width=max(1, px(1)), tags=(tag,))
-                color = C["today_text"] if is_today else (C["sub"] if d < self.today else C["text"])
-                cv.create_text(cx, top + num / 2, text=str(d.day), fill=color,
-                               font=self.font(12, "num", bold=is_today), tags=(tag,))
-                # 14日先までの天気（今日から）
-                day = wx.get(d.isoformat())
-                if day and d >= self.today:
-                    draw_weather_icon(cv, cx - px(6.5), top + num + px(2), px(13), core.weather_kind(day.get("code"))[0],
-                                      C["text"], width=1.8)
+                past = d < self.today
+                chosen = pick_mode and due == d.isoformat()
+                if pick_mode and past:
+                    cv.create_text(cx, top + num / 2, text=str(d.day), fill=C["faint"], font=self.font(12, "num"))
+                    continue                       # 過ぎた日は期日に選べない
+                # マウスを受けるのは、この見えない枠だけ（丸や数字の上を動いても、出たり入ったりにならない）
+                cv.create_rectangle(col_w * di, top, col_w * (di + 1), top + row_h, outline="", fill=C["bg"], tags=(tag,))
+                if chosen or (is_today and not pick_mode):
+                    fr = self.img(("accentc", num), lambda: self.frames(
+                        C["accent"], C["accent_hover"], lambda c: self.circle_img(num, fill=c)))
+                    color = C["today_text"]
+                elif not pick_mode and self.selected == d:
+                    # 選んだ日：触れたときと同じ灰色の背景が残り、数字はアクセント色
+                    fr = hover_frames
+                    color = C["accent"]
+                else:
+                    fr = hover_frames
+                    color = C["sub"] if past else C["text"]
+                    if pick_mode and is_today:
+                        color = C["accent_text"]
+                item = cv.create_image(cx, top + num / 2, image=fr[0], state="disabled")
+                bold = is_today or chosen or (not pick_mode and self.selected == d)
+                text_item = cv.create_text(cx, top + num / 2, text=str(d.day), fill=color,
+                                           font=self.font(12, "num", bold=bold), state="disabled")
+                if not pick_mode:
+                    accent = is_today or self.selected == d
+                    self._cal_cells[d.isoformat()] = (cx, top + num / 2, num, item, text_item, accent)
                 if table.get(d):
-                    dy = top + num + px(18)
-                    r = px(1.8)
-                    cv.create_oval(cx - r, dy - r, cx + r, dy + r, fill=C["text"], outline="", tags=(tag,))
+                    dot = self.circle_img(max(3, px(4)), fill=C["text"] if not past else C["faint"])
+                    cv.create_image(cx, top + num + px(4), image=dot, state="disabled")
+                if not pick_mode and self.selected == d and not is_today:
+                    def grow(p, item=item, fr=fr, ti=text_item):
+                        cv.itemconfigure(item, image=fr[int(round(p * ANIM_STEPS))])
+                        cv.itemconfigure(ti, fill=shapes.lerp(C["text"], C["accent"], p))
+                    cv.itemconfigure(item, image=fr[0])
+                    cv.itemconfigure(text_item, fill=C["text"])
+                    self.tw.pos.pop(("sel", d.isoformat()), None)
+                    self.tw.go(("sel", d.isoformat()), grow, True, ms=220)
+                    fr = [fr[-1]] * (ANIM_STEPS + 1)   # 選んだ日は、カーソルを外しても背景を消さない
+                key = ("day", str(cv), tag)
+                apply = lambda t, item=item, fr=fr: cv.itemconfigure(item, image=fr[int(round(t * ANIM_STEPS))])
+                if fr is hover_frames:              # 数字も、触れているあいだは少し濃く
+                    base = color
+
+                    def apply(t, item=item, fr=fr, ti=text_item, base=base):
+                        cv.itemconfigure(item, image=fr[int(round(t * ANIM_STEPS))])
+                        cv.itemconfigure(ti, fill=shapes.lerp(base, C["text"], t))
+                cv.tag_bind(tag, "<Enter>", lambda e, k=key, a=apply: (cv.configure(cursor="hand2"), self.tw.go(k, a, True)))
+                cv.tag_bind(tag, "<Leave>", lambda e, k=key, a=apply: (cv.configure(cursor=""), self.tw.go(k, a, False)))
+                if pick_mode:
+                    cv.tag_bind(tag, "<ButtonRelease-1>", lambda e, d=d: self.set_due(d, close=True))
+                else:
+                    cv.tag_bind(tag, "<Button-1>", lambda e, d=d: self.select(d))
+
+    def _month_header(self, cv, first, width, on_move, show_home=False, on_home=None):
+        px = self.px
+        cv.create_text(0, 0, anchor="nw", text=f"{MONTHS[first.month]} {first.year}", fill=C["sub"],
+                       font=self.font(10, "num", bold=True))
+        nav_y = px(8)
+        for tag, x, text, step in (("prev", width - px(40), "‹", -1), ("next", width - px(8), "›", 1)):
+            cv.create_rectangle(x - px(13), nav_y - px(11), x + px(13), nav_y + px(11), outline="", fill=C["bg"],
+                                tags=(tag,))
+            cv.create_text(x, nav_y, text=text, fill=C["sub"], font=self.font(16, "num"), tags=(tag + "_t",),
+                           state="disabled")
+            cv.tag_bind(tag, "<Button-1>", lambda e, s=step: on_move(s))
+            self._canvas_hover_text(cv, tag, "sub", "text")
+        if show_home:
+            cv.create_text(width - px(58), nav_y, anchor="e", text="Today", fill=C["accent_text"],
+                           font=self.font(10, "num", bold=True), tags=("home", "home_t"))
+            cv.tag_bind("home", "<Button-1>", lambda e: on_home())
+            self._canvas_hover_text(cv, "home", "accent_text", "accent")
+
+    def render_calendar(self):
+        cv = self.cal_cv
+        cv.delete("all")
+        self._cal_cells = {}
+        first = self.shown
+        self._month_header(cv, first, self.LW, self.move_month,
+                           show_home=(first.year, first.month) != (self.today.year, self.today.month),
+                           on_home=self.go_today)
+        self._draw_month(cv, first, self.LW, self.cal_h, self.px(28))
 
     def render_detail(self):
         box = self.detail_box
@@ -489,28 +1316,29 @@ class CalendarWidget:
             w.destroy()
         px = self.px
         now = self.now_fn().astimezone()
-        row_h = px(44)
-        fit_rows = max(1, int((self.detail_h - px(18)) // row_h))
+        fit_rows = 3                               # 欄はちょうど3件ぶんの高さ
         if self.selected:
             d = self.selected
-            head = f"{d.month}月{d.day}日（{wd(d)}）"
+            head = f"{wd(d)}, {MONTHS_SHORT[d.month]} {d.day}"
             hol = self.holidays.get(d)
             row = self._section_head(box, head)
             if hol:
                 self._label(row, " · " + hol, 10, "accent_text", bold=True).pack(side="left")
             close = self._label(row, "✕", 11, "sub")
-            close._interactive = True
             close.pack(side="right")
             close.bind("<Button-1>", lambda e: self.select(None))
+            self._hover_fg(close, "sub", "text")
             evs = self.day_events(d)
             if not evs:
                 loaded = self._month_loaded(d)
-                self._label(box, "予定はありません" if loaded else "読み込み中…", 13, "sub", bold=True).pack(anchor="w", pady=(px(8), 0))
+                self._label(box, "No events" if loaded else "Loading…", 13, "sub", kind="num").pack(
+                    anchor="w", pady=(px(8), 0))
                 return
-            for e in evs[:fit_rows]:
+            shown = evs if len(evs) <= fit_rows else evs[:fit_rows - 1]    # 入りきらないときは2件と「ほか」
+            for e in shown:
                 self._event_row(box, e["title"], core.when_text(e, d, now), False, False, self.LW)
-            if len(evs) > fit_rows:
-                self._label(box, f"ほか {len(evs) - fit_rows}件", 10, "sub").pack(anchor="e")
+            if len(evs) > len(shown):
+                self._label(box, f"+{len(evs) - len(shown)} more", 10, "sub", kind="num").pack(anchor="e")
             return
         # 日を選んでいないときは、明日から先の予定
         self._section_head(box, "UPCOMING")
@@ -529,32 +1357,101 @@ class CalendarWidget:
                 seen.add(k)
                 uniq.append((d, e))
         if not uniq:
-            self._label(box, "これからの予定はありません" if self.events or self.cal_updated else "読み込み中…",
-                        13, "sub", bold=True).pack(anchor="w", pady=(px(8), 0))
+            self._label(box, "No upcoming events" if self.events or self.cal_updated else "Loading…",
+                        13, "sub", kind="num").pack(anchor="w", pady=(px(8), 0))
             return
         for d, e in uniq[:fit_rows]:
             when = core.when_text(e, d, now)
-            label = ("明日" if d == start else md_w(d)) + " " + when
+            label = ("Tomorrow" if d == start else md_w(d)) + "  " + when
             self._event_row(box, e["title"], label, False, False, self.LW)
 
+    def band_font(self, size, bold=False):
+        """日付・天気の帯の数字：Bahnschrift（時計と同じ仲間で、幅はふつう）。無いときはいつもの数字の字"""
+        key = ("band", size, bold)
+        if key not in self.fonts:
+            fam = self.pick(["Bahnschrift SemiBold" if bold else "Bahnschrift"] + NUM_FONTS)
+            self.fonts[key] = tkfont.Font(root=self.root, family=fam, size=-self.px(size),
+                                          weight="bold" if bold and fam in NUM_FONTS and "Semibold" not in fam else "normal")
+        return self.fonts[key]
+
+    def clock_font(self, size, light=False):
+        """時計の字：縦長の Bahnschrift Condensed（無いときはいつもの数字の字）"""
+        key = ("clock", size, light)
+        if key not in self.fonts:
+            fam = self.pick(["Bahnschrift SemiLight Condensed" if light else "Bahnschrift SemiBold Condensed",
+                             "Bahnschrift Condensed"] + NUM_FONTS)
+            self.fonts[key] = tkfont.Font(root=self.root, family=fam, size=-self.px(size),
+                                          weight="bold" if fam in NUM_FONTS and not light else "normal")
+        return self.fonts[key]
+
     def render_clock(self, force=False):
+        """時計（縦長の数字＋横に小さくオレンジの秒）。時・「:」・分を別々に描き、分が変わったら数字が下から上へ
+           入れ替わる。「:」は1秒ごとにゆっくり点滅。秒は毎秒書き換える"""
         now = self.now_fn()
+        cv = self.clock_cv
+        f, fs = self.clock_font(70), self.clock_font(22, light=True)
+        w, h = int(cv["width"]), int(cv["height"])
+        base = round(h / 2 + self.cap(f) / 2)
+        gap = self.px(6)
+        parts = [("clk_h", str(now.hour)), ("clk_c", ":"), ("clk_m", f"{now.minute:02d}")]
+        widths = [f.measure(t) for _, t in parts]
+        x = w / 2 - (sum(widths) + gap + fs.measure("00")) / 2
+        # 秒（並びの右端。幅は「00」で決めて、数字が変わっても全体が揺れないように）
+        sx = x + sum(widths) + gap
+        sec = f"{now.second:02d}"
+        if cv.find_withtag("clk_s"):
+            cv.itemconfigure("clk_s", text=sec)
+            cv.coords("clk_s", sx, base - fs.metrics("ascent"))
+        else:
+            cv.create_text(sx, base - fs.metrics("ascent"), text=sec, font=fs, fill=C["accent"], anchor="nw",
+                           tags=("clock", "clk_s"))
         key = (now.hour, now.minute)
         if not force and key == self._last_clock:
             return
+        old = self._last_clock
         self._last_clock = key
-        cv = self.clock_cv
-        cv.delete("all")
-        px = self.px
-        w, h = int(cv["width"]), int(cv["height"])
-        cv.create_text(0, 0, anchor="nw", text="TIME", fill=C["sub"], font=self.font(10, bold=True))
-        big = self.font(54, "num", bold=True)
-        text = f"{now.hour}:{now.minute:02d}"
-        cv.create_text(w / 2, h / 2 + px(4), text=text, fill=C["text"], font=big)
-        ampm = "午前" if now.hour < 12 else "午後"
-        cv.create_text(w / 2, h / 2 + px(48), text=f"{ampm} {now.hour % 12 or 12}時{now.minute}分",
-                       fill=C["sub"], font=self.font(11))
+        cy = base - f.metrics("ascent")              # 字の上の位置（基準線から決める）
+        animate = not force and old is not None and self.tw.enabled
+        for (tag, text), pw in zip(parts, widths):
+            cx = x + pw / 2
+            x += pw
+            items = cv.find_withtag(tag)
+            if not items:
+                cv.create_text(cx, cy, text=text, fill=C["text"], font=f, anchor="n", tags=("clock", tag))
+                continue
+            item = items[0]
+            if cv.itemcget(item, "text") == text:
+                cv.coords(item, cx, cy)
+                continue
+            if not animate:
+                cv.itemconfigure(item, text=text)
+                cv.coords(item, cx, cy)
+                continue
+            # 古い数字は上へ消え、新しい数字は下から出てくる
+            cv.dtag(item, tag)
+            cv.addtag_withtag("clk_old", item)
+            new = cv.create_text(cx, cy, text=text, fill=C["bg"], font=f, anchor="n", tags=("clock", tag))
+            dist = self.px(18)
+            ox = cv.coords(item)[0]
 
+            def apply(p, item=item, new=new, cx=cx, ox=ox, dist=dist):
+                e = 1 - (1 - p) ** 3                  # はじめ速く、終わりはゆっくり
+                cv.coords(item, ox, cy - dist * e)
+                cv.itemconfigure(item, fill=shapes.lerp(C["text"], C["bg"], min(1.0, e * 1.6)))
+                cv.coords(new, cx, cy + dist * (1 - e))
+                cv.itemconfigure(new, fill=shapes.lerp(C["bg"], C["text"], e))
+                if p >= 1.0:
+                    cv.delete(item)
+            self.tw.pos.pop(("clock", tag), None)    # 毎回 0 から動かす
+            self.tw.go(("clock", tag), apply, True, ms=420, steps=14)
+        cv.tag_lower("clock")
+    def blink_colon(self, second):
+        """「:」を1秒ごとに薄く→濃く（ぱっと消さず、ふわっと）"""
+        cv = self.clock_cv
+        if not cv.find_withtag("clk_c"):
+            return
+        apply = lambda p: cv.itemconfigure("clk_c", fill=shapes.lerp(C["text"], C["faint"], p))
+        self.tw.go(("clock", "colon"), apply, second % 2 == 1, ms=380, steps=10)
     # --- TODO ---
 
     def _build_todo(self, h):
@@ -562,53 +1459,104 @@ class CalendarWidget:
         box = self.todo_box
         head = tk.Frame(box, bg=C["bg"])
         head.pack(fill="x")
-        self._label(head, "TODO", 10, "sub", bold=True).pack(side="left")
+        self._label(head, "ToDo", 10, "sub", bold=True).pack(side="left")
         self.todo_count = self._label(head, "", 10, "sub")
         self.todo_count.pack(side="right")
 
-        # 下から：同期の様子・追加の欄
-        self.todo_status = self._label(box, "", 10, "sub", anchor="w")
-        self.todo_status.pack(side="bottom", fill="x", pady=(px(4), 0))
+        # 下から：異常のときだけの一行・追加の欄（iPhone 版のように、線だけで区切る）
+        # 同期の様子の一行は、右の列の下の余白に重ねて出す（追加の欄の下端は、いつも欄の下端にそろう）
+        self.todo_status = tk.Label(self.outer, text="", bg=C["bg"], fg=C["sub"], font=self.font(9), anchor="w",
+                                    bd=0, padx=0, pady=0)
+        self.todo_status.place(x=self.todo_x, rely=1.0, y=-max(1, px(1)), anchor="sw")
         form = tk.Frame(box, bg=C["bg"])
-        form.pack(side="bottom", fill="x")
-        tk.Frame(box, bg=C["text"], height=max(1, px(1))).pack(side="bottom", fill="x", pady=(px(8), px(10)))
+        form.pack(side="bottom", fill="x", pady=(self.sp, 0))
+        self.todo_form = form
 
         self.e_title = self._entry(form, "やることを入力", 13)
         self.e_title.pack(fill="x")
-        tk.Frame(form, bg=C["faint"], height=max(1, px(1))).pack(fill="x", pady=(px(2), px(8)))
+        tk.Frame(form, bg=C["faint"], height=max(1, px(1))).pack(fill="x", pady=(px(2), px(10)))
+
+        # 期日（押すと小さなカレンダー）と、追加のボタン
         line = tk.Frame(form, bg=C["bg"])
         line.pack(fill="x")
-        self._label(line, "期日", 11, "sub").pack(side="left")
-        due_wrap = tk.Frame(line, bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["faint"],
-                            highlightcolor=C["faint"])
-        due_wrap.pack(side="left", padx=(px(6), px(8)), fill="x", expand=True)
-        self.due_wrap = due_wrap
-        self.e_due = self._entry(due_wrap, "12/20・明日", 12, width=8)
-        self.e_due.pack(fill="x", padx=px(6), pady=px(4))
-        add = tk.Canvas(line, width=px(62), height=px(30), bg=C["bg"], highlightthickness=0, cursor="hand2")
-        add._interactive = True
-        r = px(15)
-        add.create_oval(0, 0, 2 * r, 2 * r, fill=C["accent"], outline="")
-        add.create_oval(px(62) - 2 * r, 0, px(62), 2 * r, fill=C["accent"], outline="")
-        add.create_rectangle(r, 0, px(62) - r, 2 * r, fill=C["accent"], outline="")
-        add.create_text(px(31), r, text="追加", fill=C["text"], font=self.font(13, bold=True))
-        add.bind("<Button-1>", lambda e: self.add_todo())
-        add.pack(side="right")
-        for e in (self.e_title, self.e_due):
-            e.bind("<Return>", lambda ev: self.add_todo())
+        bw, bh = px(64), px(32)
+        dw = self.RW - bw - px(10)
+        self.due_cv = tk.Canvas(line, width=dw, height=bh, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        self.due_cv._interactive = True
+        radius = px(9)
+        self.due_frames = self.frames(C["faint"], C["sub"], lambda c: shapes.rrect(
+            self.root, dw, bh, radius, C["bg"], border=c, border_w=max(1.0, px(1))))
+        self.due_item = self.due_cv.create_image(0, 0, anchor="nw", image=self.due_frames[0])
+        self.due_cv.create_text(px(12), bh / 2, anchor="w", text="期日", fill=C["sub"],
+                                font=self.font(12), tags=("due_t",))
+        self.due_cv.create_text(dw - px(12), bh / 2, anchor="e", text="▾", fill=C["sub"],
+                                font=self.font(10, "num"), tags=("due_a",))
+        self.due_cv.pack(side="left")
+        self.due_cv.bind("<ButtonRelease-1>", lambda e: self.toggle_picker())
+        self._due_hover = 0.0
+        dkey = ("due", "hover")
+        self.due_cv.bind("<Enter>", lambda e: self.tw.go(dkey, self._due_hover_apply, True))
+        self.due_cv.bind("<Leave>", lambda e: self.tw.go(dkey, self._due_hover_apply, False))
+
+        self.add_cv = tk.Canvas(line, width=bw, height=bh, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        self.add_cv._interactive = True
+        mk = lambda fill: shapes.rrect(self.root, bw, bh, radius, C["bg"], fill=fill)
+        self.add_frames = self.frames(C["accent"], C["accent_hover"], mk)
+        self.add_pressed = mk(C["accent_press"])
+        self.add_item = self.add_cv.create_image(0, 0, anchor="nw", image=self.add_frames[0])
+        self.add_cv.create_text(bw / 2, bh / 2, text="追加", fill=C["today_text"], font=self.font(13, bold=True))
+        self.add_cv.pack(side="right")
+        akey = ("add", "hover")
+        self._add_apply = lambda t: self.add_cv.itemconfigure(self.add_item,
+                                                              image=self.add_frames[int(round(t * ANIM_STEPS))])
+        self.add_cv.bind("<Enter>", lambda e: self.tw.go(akey, self._add_apply, True))
+        self.add_cv.bind("<Leave>", lambda e: self.tw.go(akey, self._add_apply, False))
+        self.add_cv.bind("<ButtonPress-1>", lambda e: self.add_cv.itemconfigure(self.add_item, image=self.add_pressed))
+        self.add_cv.bind("<ButtonRelease-1>", self._add_release)
+        self.e_title.bind("<Return>", lambda ev: self.add_todo())
 
         # 一覧（多いときはホイールで送る）
-        self.todo_cv = tk.Canvas(box, bg=C["bg"], highlightthickness=0, width=self.RW)
+        self.todo_cv = tk.Canvas(box, bg=C["bg"], highlightthickness=0, width=self.RW, bd=0)
         self.todo_cv._interactive = True
         self.todo_cv.pack(fill="both", expand=True, pady=(px(4), 0))
         self.todo_inner = tk.Frame(self.todo_cv, bg=C["bg"])
         self.todo_cv.create_window(0, 0, anchor="nw", window=self.todo_inner, width=self.RW)
-        self.todo_inner.bind("<Configure>", lambda e: self.todo_cv.configure(scrollregion=self.todo_cv.bbox("all")))
-        wheel = lambda e: self.todo_cv.yview_scroll(-1 if (e.delta > 0 or getattr(e, "num", 0) == 4) else 1, "units")
+        self.todo_inner.bind("<Configure>", lambda e: self._todo_region())
+        self.todo_cv.bind("<Configure>", lambda e: self._todo_region())
+
+        def wheel(e):
+            # ToDo が欄に入りきらないときだけ動かす。上は一番上の ToDo で止まる
+            if not self._todo_overflow():
+                return
+            self.todo_cv.yview_scroll(-1 if (e.delta > 0 or getattr(e, "num", 0) == 4) else 1, "units")
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.todo_cv.bind(seq, wheel)
             self.todo_inner.bind(seq, wheel)
         self._wheel = wheel
+
+    def _todo_overflow(self):
+        return self.todo_inner.winfo_reqheight() > self.todo_cv.winfo_height()
+
+    def _todo_region(self):
+        """スクロールできる範囲は、上端 0 から ToDo の下端まで（欄より短ければ欄の高さ＝動かない）"""
+        cv = self.todo_cv
+        h = max(self.todo_inner.winfo_reqheight(), cv.winfo_height())
+        cv.configure(scrollregion=(0, 0, self.RW, h))
+        if not self._todo_overflow():
+            cv.yview_moveto(0)
+
+    def _due_hover_apply(self, t):
+        base = C["text"] if self.due else C["sub"]
+        self.due_cv.itemconfigure("due_t", fill=shapes.lerp(base, C["text"], t))
+        self.due_cv.itemconfigure("due_a", fill=shapes.lerp(C["sub"], C["text"], t))
+        self.due_cv.itemconfigure(self.due_item, image=self.due_frames[int(round(t * ANIM_STEPS))])
+        self._due_hover = t
+
+    def _add_release(self, e):
+        inside = 0 <= e.x < int(self.add_cv["width"]) and 0 <= e.y < int(self.add_cv["height"])
+        self._add_apply(1.0 if inside else 0.0)
+        if inside:
+            self.add_todo()
 
     def _entry(self, parent, placeholder, size, width=None):
         e = tk.Entry(parent, bd=0, relief="flat", bg=C["bg"], fg=C["sub"], insertbackground=C["text"],
@@ -634,27 +1582,107 @@ class CalendarWidget:
         v = e.get()
         return "" if (v == e._placeholder and e.cget("fg") == C["sub"]) else v.strip()
 
-    def _clear_entry(self, e):
-        e.delete(0, "end")
-        if self.root.focus_get() is not e:
-            e.insert(0, e._placeholder)
-            e.configure(fg=C["sub"])
+    # --- 期日（小さなカレンダーで選ぶ） ---
+
+    def set_due(self, d, close=False):
+        """期日を決める（d は date か None）。欄の文字も変える"""
+        self.due = d.isoformat() if d else ""
+        if d:
+            text = "今日" if d == self.today else ("明日" if d == self.today + timedelta(days=1)
+                                                 else f"{d.month}/{d.day}（{WEEK_JA[d.weekday()]}）")
+        else:
+            text = "期日"
+        self.due_cv.itemconfigure("due_t", text=text)
+        self._due_hover_apply(self._due_hover)
+        if close:
+            self.close_picker()
+        elif self.picker:
+            self._render_picker()
+
+    def toggle_picker(self):
+        if self.picker:
+            self.close_picker()
+        else:
+            self.open_picker()
+
+    def picker_pos(self, size):
+        """小さなカレンダーを出す位置：期日の欄があるモニターの中で、欄のすぐ下（はみ出すなら上）"""
+        cv = self.due_cv
+        x0, y0 = cv.winfo_rootx(), cv.winfo_rooty()
+        anchor = (x0, y0, x0 + cv.winfo_width(), y0 + cv.winfo_height())
+        area = core.area_at((anchor[0] + anchor[2]) // 2, (anchor[1] + anchor[3]) // 2, self.screen_areas())
+        return core.popup_pos(anchor, size, area, gap=self.px(6))
+
+    def open_picker(self):
+        if self.picker:
+            return
+        px = self.px
+        self.leave_entry()
+        d0 = date.fromisoformat(self.due) if self.due else self.today
+        self.pick_month = date(d0.year, d0.month, 1)
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        pw, ph = px(240), px(262)
+        self.pick_cv = tk.Canvas(win, width=pw - px(24), height=ph - px(24), bg=C["bg"], highlightthickness=0, bd=0)
+        self.pick_cv._interactive = True
+        self.pick_cv.pack(padx=px(12), pady=px(12))
+        self.picker = win
+        self._render_picker()
+        self.root.update_idletasks()
+        x, y = self.picker_pos((pw, ph))
+        win.geometry(f"{pw}x{ph}+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=140)
+
+    def _render_picker(self):
+        cv = self.pick_cv
+        cv.delete("all")
+        px = self.px
+        w, h = int(cv["width"]), int(cv["height"])
+        foot = px(26)
+        self._month_header(cv, self.pick_month, w, self._pick_move)
+        self._draw_month(cv, self.pick_month, w, h - foot, px(28), pick_mode=True)
+        cv.create_text(0, h - foot / 2, anchor="w", text="期日なし", fill=C["sub"], font=self.font(11),
+                       tags=("clear", "clear_t"))
+        cv.tag_bind("clear", "<ButtonRelease-1>", lambda e: self.set_due(None, close=True))
+        self._canvas_hover_text(cv, "clear", "sub", "text")
+        cv.create_text(w - px(4), h - foot / 2, anchor="e", text="今日", fill=C["accent_text"],
+                       font=self.font(11, bold=True), tags=("ptoday", "ptoday_t"))
+        cv.tag_bind("ptoday", "<ButtonRelease-1>", lambda e: self.set_due(self.today, close=True))
+        self._canvas_hover_text(cv, "ptoday", "accent_text", "accent")
+
+    def _pick_move(self, step):
+        y, m = divmod(self.pick_month.year * 12 + self.pick_month.month - 1 + step, 12)
+        first = date(y, m + 1, 1)
+        if first < date(self.today.year, self.today.month, 1):
+            return                                 # 過ぎた月へは戻らない
+        self.pick_month = first
+        self._render_picker()
+
+    def close_picker(self):
+        win, self.picker = self.picker, None
+        if not win:
+            return
+        self.tw.fade_window(win, False, ms=110, then=win.destroy)
+
+    # --- ToDo の操作 ---
 
     def add_todo(self):
         title = self._entry_value(self.e_title)
         if not title:
             return
-        due = core.parse_due_input(self._entry_value(self.e_due), self.today)
-        if due is None:
-            self.due_wrap.configure(highlightbackground=C["accent_text"], highlightcolor=C["accent_text"])
-            self._status_override = ("期日は 12/20・2026-12-20・明日 のように書いてください", True)
-            self.render_todo_status()
-            return
-        self.due_wrap.configure(highlightbackground=C["faint"], highlightcolor=C["faint"])
-        self._status_override = None
-        self.todo.add(title, due)
-        self._clear_entry(self.e_title)
-        self._clear_entry(self.e_due)
+        self.todo.add(title, self.due)
+        self.e_title.delete(0, "end")
+        self.leave_entry()                         # 追加したら入力欄から離れ、「New task」の案内に戻す
+        self.set_due(None)
+        self.close_picker()
         self.render_todo()
         self.schedule_sync()
 
@@ -662,6 +1690,36 @@ class CalendarWidget:
         self.todo.set_done(item["id"], not item.get("done"))
         self.render_todo()
         self.schedule_sync()
+
+    def complete_todo(self, item, ring, ring_item, title, size):
+        """チェックを付けたら、丸がチェックに変わり、題名に左から横線が引かれてから「完了」へ移る"""
+        if getattr(title, "_striking", False):
+            return
+        title._striking = True
+        if not self.tw.enabled:
+            self.toggle_todo(item)
+            return
+        px = self.px
+        steps = [i / ANIM_STEPS for i in range(ANIM_STEPS + 1)]
+        bg = title.cget("bg")
+        checks = [self.circle_img(size, fill=shapes.lerp(bg, C["text"], s), check=shapes.lerp(bg, "#FFFFFF", s), bg=bg)
+                  for s in steps]
+        full = title.winfo_reqwidth()
+        line = tk.Frame(title, bg=C["text"], height=max(1, px(1.5)), width=1)
+        line.place(x=0, rely=0.56, anchor="w", width=1)
+
+        def apply(p):
+            e = 1 - (1 - p) ** 2
+            ring.itemconfigure(ring_item, image=checks[min(ANIM_STEPS, int(round(min(1.0, p * 2) * ANIM_STEPS)))])
+            line.place_configure(width=max(1, int(full * e)))
+            col = shapes.lerp(C["text"], C["sub"], e)
+            line.configure(bg=col)
+            title.configure(fg=col)
+            if p >= 1.0:
+                self.root.after(220, lambda: self.toggle_todo(item))
+        key = ("strike", str(title))
+        self.tw.pos.pop(key, None)
+        self.tw.go(key, apply, True, ms=360, steps=14)
 
     def remove_todo(self, item):
         self.todo.remove(item["id"])
@@ -675,13 +1733,14 @@ class CalendarWidget:
         snap = self.todo.snapshot()
         open_items, done_items = core.sorted_items(snap["items"])
         self.todo_count.configure(text=f"未完了 {len(open_items)}件")
-        title_w = self.RW - px(48)
+        title_w = self.RW - px(52)
         if not open_items:
             self._label(self.todo_inner, "ToDo はありません", 13, "sub").pack(anchor="w", pady=(px(10), px(6)))
         for t in open_items:
             self._todo_row(t, title_w)
         if done_items:
-            self._label(self.todo_inner, f"完了 {len(done_items)}件", 10, "sub", bold=True).pack(anchor="w", pady=(px(14), px(2)))
+            self._label(self.todo_inner, f"完了 {len(done_items)}件", 10, "sub", bold=True).pack(
+                anchor="w", pady=(px(14), px(2)))
             for t in done_items:
                 self._todo_row(t, title_w)
         for w in self._all_children(self.todo_inner):
@@ -703,51 +1762,115 @@ class CalendarWidget:
         row.pack(fill="x")
         inner = tk.Frame(row, bg=C["bg"])
         inner.pack(fill="x", pady=px(6))
-        ring = tk.Canvas(inner, width=px(18), height=px(18), bg=C["bg"], highlightthickness=0, cursor="hand2")
+        size = px(18)
+        ring = tk.Canvas(inner, width=size, height=size, bg=C["bg"], highlightthickness=0, cursor="hand2", bd=0)
         ring._interactive = True
+        # 丸の画像は、行の背景（触れると少し灰色になる）と一緒に色を変える
+        steps = [i / ANIM_STEPS for i in range(ANIM_STEPS + 1)]
+        bgs = [shapes.lerp(C["bg"], C["hover"], s) for s in steps]
         if done:
-            ring.create_oval(px(1), px(1), px(17), px(17), fill=C["sub"], outline="")
-            ring.create_line(px(5), px(9.5), px(8), px(12.5), px(13.5), px(6), fill="#FFFFFF", width=max(1, px(2)),
-                             capstyle=tk.ROUND, joinstyle=tk.ROUND)
+            fr = self.img(("done", size), lambda: [self.circle_img(
+                size, fill=shapes.lerp(C["sub"], C["text"], s), check="#FFFFFF", bg=b) for s, b in zip(steps, bgs)])
         else:
-            ring.create_oval(px(2), px(2), px(16), px(16), outline=C["text"], width=max(1, px(1.5)))
-        ring.bind("<Button-1>", lambda e, t=t: self.toggle_todo(t))
+            fr = self.img(("ring", size), lambda: [self.circle_img(
+                size, ring=shapes.lerp(C["text"], C["accent"], s), ring_w=max(1.2, px(1.5)), bg=b)
+                for s, b in zip(steps, bgs)])
+        ring_item = ring.create_image(size // 2, size // 2, image=fr[0])
         ring.pack(side="left", anchor="n", pady=(px(1), 0))
         x = tk.Label(inner, text="✕", bg=C["bg"], fg=C["sub"], font=self.font(11), cursor="hand2")
-        x._interactive = True
         x.bind("<Button-1>", lambda e, t=t: self.remove_todo(t))
         x.pack(side="right", anchor="n")
+        self._hover_fg(x, "sub", "text")
         col = tk.Frame(inner, bg=C["bg"])
-        col.pack(side="left", padx=(px(8), 0), fill="x", expand=True)
+        col.pack(side="left", padx=(px(9), 0), fill="x", expand=True)
         f = self.font(13, strike=done)
-        tk.Label(col, text=self.fit(t.get("title", ""), f, title_w), bg=C["bg"], fg=C["sub"] if done else C["text"],
-                 font=f, anchor="w").pack(anchor="w")
+        title = tk.Label(col, text=self.fit(t.get("title", ""), f, title_w), bg=C["bg"],
+                         fg=C["sub"] if done else C["text"], font=f, anchor="w")
+        title.pack(anchor="w")
+        # 丸（完了ボタン）は、タイトルの1行目の真ん中の高さに置く（タイトルが丸の真横で上下中央にそろう）
+        top = max(0, (title.winfo_reqheight() - size) // 2)
+        ring.pack_configure(pady=(top, 0))
+        x.pack_configure(pady=(max(0, (title.winfo_reqheight() - x.winfo_reqheight()) // 2), 0))
+        if done:
+            ring.bind("<Button-1>", lambda e, t=t: self.toggle_todo(t))
+        else:
+            ring.bind("<Button-1>", lambda e, t=t: self.complete_todo(t, ring, ring_item, title, size))
         if not done:
             text, urgent = core.due_info(t, self.today)
             if text:
                 self._label(col, text, 11, "accent_text" if urgent else "sub", bold=urgent).pack(anchor="w")
         tk.Frame(row, bg=C["line"], height=max(1, px(1))).pack(fill="x")
 
+        # 行に触れたら、背景が少し灰色になり、丸がオレンジに近づく
+        tint = [row, inner, col, x, ring] + list(col.winfo_children())
+        key = ("todo", str(row))
+
+        def apply(p):
+            bg = shapes.lerp(C["bg"], C["hover"], p)
+            for w in tint:
+                w.configure(bg=bg)
+            if not getattr(title, "_striking", False):
+                ring.itemconfigure(ring_item, image=fr[int(round(p * ANIM_STEPS))])
+        for w in [row, inner, col, ring, x] + list(col.winfo_children()):
+            w.bind("<Enter>", lambda e, t=t: (self.tw.go(key, apply, True), self.highlight_due(t, True)), add="+")
+            w.bind("<Leave>", lambda e, t=t: self._todo_leave(row, key, apply, lambda: self.highlight_due(t, False)),
+                   add="+")
+
+    def highlight_due(self, t, on):
+        """ToDo に触れているあいだ、カレンダーのその期日に淡いオレンジの丸を敷く（ふわっと出して、ふわっと消す）"""
+        iso = "" if t.get("done") else (t.get("due") or "")
+        if iso not in getattr(self, "_cal_cells", {}):
+            return                                 # 期日なし・ほかの月のときは何もしない
+        px = self.px
+        tag = "duehl_" + iso
+
+        def apply(p, iso=iso, tag=tag):
+            cell = self._cal_cells.get(iso)
+            if not cell:
+                return                             # カレンダーが描き直されて、もう無い
+            cx, cy, num, img_item, text_item, accent = cell
+            cv = self.cal_cv
+            size = num + px(10) if accent else num  # 今日（オレンジの丸）は、まわりに淡い輪を出す
+            fr = self.img(("duehl", size), lambda: self.frames(C["bg"], C["due_soft"],
+                                                              lambda c: self.circle_img(size, fill=c)))
+            if not cv.find_withtag(tag):
+                cv.create_image(cx, cy, image=fr[0], state="disabled", tags=(tag,))
+                cv.tag_lower(tag, img_item if accent else text_item)
+            cv.itemconfigure(tag, image=fr[int(round(p * ANIM_STEPS))])
+        self.tw.go(("duehl", iso), apply, on)
+
+    def _todo_leave(self, row, key, apply, on_out=None):
+        """行の中の部品から部品へ移っただけなら、色は戻さない"""
+        try:
+            x, y = row.winfo_pointerxy()
+            inside = (row.winfo_rootx() <= x < row.winfo_rootx() + row.winfo_width()
+                      and row.winfo_rooty() <= y < row.winfo_rooty() + row.winfo_height())
+        except tk.TclError:
+            return
+        if not inside:
+            self.tw.go(key, apply, False)
+            if on_out:
+                on_out()
+
     def render_todo_status(self):
-        text, bad = getattr(self, "_status_override", None) or self.todo.status()
-        self.todo_status.configure(text=self.fit(text, self.font(10), self.RW), fg=C["accent_text"] if bad else C["sub"])
+        text, bad = self._status_override or self.todo.status()
+        self.todo_status.configure(text=self.fit(text, self.font(9), self.RW),
+                                   fg=C["accent_text"] if bad else C["sub"])
 
     def render_footer(self):
+        """下の欄は、困ったことがあるときだけ出す（更新の時刻などは出さない）"""
         if self.cal_error and not self.months:
-            text, color = "予定を読めません: " + self.cal_error, "accent_text"
+            text = "Can't load events: " + self.cal_error
         else:
-            parts = []
-            if self.cal_updated:
-                parts.append(f"予定 {self.cal_updated.hour}:{self.cal_updated.minute:02d} 更新")
             # 月ごとに読むので、同じカレンダーの失敗が月の数だけ数えられる。いちばん多い月の数を出す
             failures = max([v[1] for v in self.months.values()] or [0])
             if self.cal_error:
-                parts.append("更新できませんでした（前回の予定を表示中）")
+                text = "Update failed (showing last data)"
             elif failures:
-                parts.append(f"読めないカレンダーが {failures}件あります")
-            text = " · ".join(parts)
-            color = "accent_text" if (self.cal_error or failures) else "sub"
-        self.foot_left.configure(text=self.fit(text, self.font(10), self.LW + self.RW - self.px(120)), fg=C[color])
+                text = f"{failures} calendar{'s' if failures > 1 else ''} can't be read"
+            else:
+                text = ""
+        self.foot_left.configure(text=self.fit(text, self.font(10, "num"), self.LW + self.RW))
 
     # --- 操作 ---
 
@@ -876,12 +1999,13 @@ class CalendarWidget:
                 changed.add("weather")
             elif name == "todo":
                 changed.add("todo")
-        if "calendar" in changed or "weather" in changed:
-            self.render_tiles()
+        if "calendar" in changed:
             self.render_today()
             self.render_calendar()
             self.render_detail()
             self.render_footer()
+        if "weather" in changed:
+            self.render_tiles()
         if "todo" in changed:
             self.render_todo()
 
@@ -907,6 +2031,7 @@ class CalendarWidget:
             self.refresh_all()
         else:
             self.render_clock()
+            self.blink_colon(now.second)
             t = time.time()
             nxt = getattr(self, "_next", {})
             if t >= nxt.get("calendar", 1e18):
@@ -919,7 +2044,7 @@ class CalendarWidget:
                 nxt["todo"] = t + self.cfg["todo_refresh_minutes"] * 60
                 self.sync_todo()
             if self._last_clock and now.minute != self._last_clock[1]:
-                self.render_today()                 # 「進行中」などの表示を分ごとに直す
+                self.render_today()                 # 「Now – 17:00」などの表示を分ごとに直す
         self.root.after(1000 - int(time.time() * 1000) % 1000 + 5, self._tick)
 
     # --- 前回の表示を覚えておく（次に起動したとき、通信できなくてもすぐ出す） ---
@@ -939,7 +2064,7 @@ class CalendarWidget:
                 continue
         self.months = months
         self._merge_events()
-        if months:                                  # 前回読めた時刻（下の欄の「予定 14:30 更新」）
+        if months:
             self.cal_updated = datetime.fromtimestamp(max(v[2] for v in months.values()))
         w = c.get("weather")
         if isinstance(w, dict) and isinstance(w.get("daily"), dict):
@@ -959,7 +2084,7 @@ class CalendarWidget:
 
 
 def show_error(root, message):
-    """設定に誤りがあるときの小さな窓"""
+    """設定に誤りがあるときの小さな窓（直し方の説明なので日本語のまま）"""
     root.title("カレンダー ウィジェット")
     root.configure(bg=C["bg"])
     tk.Label(root, text="起動できませんでした", bg=C["bg"], fg=C["text"], font=("Yu Gothic UI", 13, "bold")).pack(
