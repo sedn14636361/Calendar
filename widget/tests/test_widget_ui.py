@@ -414,6 +414,80 @@ class UITests(unittest.TestCase):
             state = json.load(f)
         self.assertEqual(set(state), {"x", "y", "pinned"})
 
+    def test_add_event_from_upcoming(self):
+        w = self.w
+        self.assertIsNotNone(w.add_event_btn)
+        w.add_event_btn.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        self.assertIsNotNone(w.event_panel)
+        self.assertEqual(w.ev_day, date(2026, 12, 9))                  # 日を選んでいなければ今日
+        self.assertEqual(w.ev_time, {"start": (15, 0), "end": (16, 0)})
+        # 「+」は見出しの右端
+        head = w.add_event_btn.master
+        self.assertEqual(w.add_event_btn.pack_info()["side"], "right")
+        self.assertGreater(w.add_event_btn.winfo_x(), head.winfo_width() // 2)
+        # 「+」の真ん中は、UPCOMING の大文字の高さの真ん中
+        lab = head.head_label
+        f = w.font(10, "num", bold=True)
+        cap_mid = lab.winfo_rooty() + (lab.winfo_height() - f.metrics("linespace")) / 2 + f.metrics("ascent") - w.cap(f) / 2
+        self.assertLessEqual(abs(w.add_event_btn.winfo_rooty() + w.add_event_btn.plus_center[1] - cap_mid), 1)
+        # 「NEW EVENT」は「UPCOMING」にちょうど重なる
+        self.assertEqual(w.ev_head.head_label.cget("text"), "NEW EVENT")
+        self.assertLessEqual(abs(w.ev_head.head_label.winfo_rootx() - lab.winfo_rootx()), 1)
+        self.assertLessEqual(abs(w.ev_head.head_label.winfo_rooty() - lab.winfo_rooty()), 1)
+        self.assertIn("私用", w.ev_cal_lbl.cget("text"))               # 追加先の名前を読んで出す
+        # 名前が空なら、送らずに理由を出す
+        w.submit_event()
+        self.assertIn("名前", w.ev_msg.cget("text"))
+        # 日を小さなカレンダーで選び、時刻を書いて、2つ目のカレンダーへ
+        w.toggle_picker("event")
+        self.root.update()
+        w._pick_set(date(2026, 12, 18))
+        self.assertIsNone(w.picker)
+        self.assertEqual(w.ev_day, date(2026, 12, 18))
+        w.ev_title.event_generate("<FocusIn>")
+        w.ev_title.insert(0, "歯医者")
+        # 始まりを一覧から 10:30 に → 終わりも同じ1時間のまま 11:30 に動く
+        w.toggle_time_list("start")
+        self.root.update()
+        self.assertIsNotNone(w.time_pop)
+        self.assertEqual(len(w.time_choices("start")), 96)              # 15分きざみ
+        w.set_event_time("start", (10, 30))
+        self.assertIsNone(w.time_pop)
+        self.assertEqual(w.ev_time, {"start": (10, 30), "end": (11, 30)})
+        self.assertTrue(all(t > (10, 30) for t in w.time_choices("end")))  # 終わりは始まりより後だけ
+        self.assertEqual(w.ev_time_cv["end"].itemcget("time_t", "text"), "11:30")
+        w.cycle_event_calendar()
+        w.submit_event()
+        self.root.update()
+        calls = [c for c in w.cal_src._service.calls if "insert" in c]
+        self.assertEqual(calls, [{"insert": "b", "body": {
+            "summary": "歯医者", "start": {"dateTime": "2026-12-18T10:30:00+09:00"},
+            "end": {"dateTime": "2026-12-18T11:30:00+09:00"}}}])
+        self.assertIsNone(w.event_panel)                                # 追加できたら閉じて、読み直す
+        self.assertTrue(any(e["title"] == "歯医者" for e in w.events))
+
+    def test_add_event_all_day_on_selected_day_and_error(self):
+        w = self.w
+        w.select(date(2026, 12, 20))
+        self.root.update()
+        w.add_event_btn.event_generate("<ButtonRelease-1>")
+        self.root.update()
+        self.assertEqual(w.ev_day, date(2026, 12, 20))                 # 選んでいる日で開く
+        w.ev_title.event_generate("<FocusIn>")
+        w.ev_title.insert(0, "旅行")
+        w.toggle_all_day()
+        w.toggle_time_list("start")                                    # 終日のときは時刻の一覧を開かない
+        self.assertIsNone(w.time_pop)
+        w.cal_src._service._ev.pages_by_cal[("fail", "a")] = core.AddEventError("x")
+        w.submit_event()
+        self.root.update()
+        self.assertIsNotNone(w.event_panel)                             # 失敗したら開いたまま、理由を出す
+        self.assertTrue(w.ev_msg.cget("text"))
+        self.assertEqual(w.ev_add_cv.itemcget("add_t", "text"), "追加")
+        w._escape()
+        self.assertIsNone(w.event_panel)
+
 
 if __name__ == "__main__":
     unittest.main()

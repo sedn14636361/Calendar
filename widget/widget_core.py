@@ -297,6 +297,8 @@ class CalendarSource:
         self.file = service_account_file
         self.ids = list(calendar_ids)
         self._service = service
+        self._injected = service is not None       # テストで差し込んだものは、書き込みにも使う
+        self._write_service = None
 
     def _svc(self):
         if self._service is None:
@@ -344,6 +346,106 @@ class CalendarSource:
             raise RuntimeError("カレンダーを読めません: " + failures[0][1][:200])
         events.sort(key=sort_key)
         return events, len(failures)
+
+    # --- 予定の追加（このときだけ、書き込みの権限で鍵を使う。ボットの add と同じ権限） ---
+
+    WRITE_SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
+
+    def _wsvc(self):
+        if self._injected:
+            return self._service
+        if self._write_service is None:
+            if not self.file or not os.path.exists(self.file):
+                raise ConfigError("鍵のファイルが見つかりません: " + (self.file or "（未設定）"))
+            from google.oauth2 import service_account
+            from googleapiclient.discovery import build
+            creds = service_account.Credentials.from_service_account_file(self.file, scopes=self.WRITE_SCOPES)
+            self._write_service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+        return self._write_service
+
+    def calendar_names(self):
+        """追加先を選ぶときの呼び名（読めないものや、名前がメールアドレスのものは「カレンダー n」）"""
+        names = []
+        for i, cid in enumerate(self.ids):
+            name = ""
+            try:
+                name = (self._svc().calendars().get(calendarId=cid).execute() or {}).get("summary", "")
+            except Exception:
+                pass
+            names.append(name if name and "@" not in name else f"カレンダー {i + 1}")
+        return names
+
+    def insert(self, index, body):
+        """index 番目のカレンダーに予定を足す。失敗したら、利用者向けの理由を付けて AddEventError"""
+        if not 0 <= index < len(self.ids):
+            raise AddEventError("追加先のカレンダーがありません")
+        try:
+            return self._wsvc().events().insert(calendarId=self.ids[index], body=body).execute()
+        except ConfigError:
+            raise
+        except Exception as e:
+            raise AddEventError(add_error_text(e)) from e
+
+
+class AddEventError(Exception):
+    pass
+
+
+def add_error_text(e):
+    """予定を追加できなかった理由（Google のエラーの番号から）"""
+    status = getattr(e, "status_code", None) or getattr(getattr(e, "resp", None), "status", None)
+    try:
+        status = int(status)
+    except (TypeError, ValueError):
+        status = None
+    if status == 403:
+        return "書き込む権限がありません。カレンダーの共有で、鍵の client_email を「予定の変更」ができる権限にしてください"
+    if status == 404:
+        return "カレンダーが見つかりません。calendar_ids と共有の設定を確かめてください"
+    if status:
+        return f"Google がエラーを返しました（HTTP {status}）"
+    if isinstance(e, (OSError, urllib.error.URLError)):
+        return "通信できませんでした。つながってから、もう一度押してください"
+    return f"追加できませんでした（{type(e).__name__}）"
+
+
+def parse_hm(text):
+    """「14:00」「14」「1400」「９：３０」→ (時, 分)。読めなければ None"""
+    t = unicodedata.normalize("NFKC", text or "").strip().replace("：", ":")
+    m = re.fullmatch(r"(\d{1,2})(?::?(\d{2}))?", t)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if h > 23 or mi > 59:
+        return None
+    return h, mi
+
+
+def default_times(now):
+    """新しい予定の初めの時刻：次のちょうどの時刻から1時間（夜遅くなら翌朝ふうに 9:00）"""
+    h = now.hour + 1
+    if h > 22:
+        h = 9
+    return f"{h}:00", f"{h + 1}:00"
+
+
+def event_body(title, day, start=None, end=None, all_day=False, tz=None):
+    """events.insert に渡す中身。終日は date（終わりは翌日＝含まない）、時刻つきは dateTime（時差つき）。
+       start・end は parse_hm の (時, 分)。end が None なら1時間後。おかしなときは ValueError（理由の文）"""
+    title = (title or "").strip()
+    if not title:
+        raise ValueError("予定の名前を入れてください")
+    if all_day:
+        return {"summary": title, "start": {"date": day.isoformat()},
+                "end": {"date": (day + timedelta(days=1)).isoformat()}}
+    if start is None:
+        raise ValueError("始まりの時刻を「14:00」のように入れてください")
+    tz = tz or local_tz()
+    s = datetime(day.year, day.month, day.day, start[0], start[1], tzinfo=tz)
+    e = s + timedelta(hours=1) if end is None else datetime(day.year, day.month, day.day, end[0], end[1], tzinfo=tz)
+    if e <= s:
+        raise ValueError("終わりの時刻は、始まりより後にしてください")
+    return {"summary": title, "start": {"dateTime": s.isoformat()}, "end": {"dateTime": e.isoformat()}}
 
 
 # ---------- 天気 ----------

@@ -48,6 +48,27 @@ class FakeEvents:
                 return res
         return R()
 
+    def insert(self, calendarId, body):
+        self.calls.append({"insert": calendarId, "body": body})
+        fail = self.pages_by_cal.get(("fail", calendarId))
+        events = self.pages_by_cal
+
+        class R:
+            def execute(_):
+                if fail:
+                    raise fail
+                events[calendarId][0].append(body)      # 次に読むと、足した予定も出る
+                return dict(body, id="new")
+        return R()
+
+
+class FakeCalendars:
+    def get(self, calendarId):
+        class R:
+            def execute(_):
+                return {"summary": "私用" if calendarId == "a" else "b@example.com"}
+        return R()
+
 
 class FakeService:
     def __init__(self, pages_by_cal):
@@ -56,6 +77,9 @@ class FakeService:
 
     def events(self):
         return self._ev
+
+    def calendars(self):
+        return FakeCalendars()
 
 
 def timed(title, s, e):
@@ -233,6 +257,47 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(core.restore_pos(100, 50, self.AREAS, default), (100, 50))
         self.assertEqual(core.restore_pos(-5000, 11, self.AREAS, default), default)       # モニターを外したとき
         self.assertEqual(core.restore_pos(None, None, self.AREAS, default), default)
+
+
+class AddEventTests(unittest.TestCase):
+    def test_parse_hm(self):
+        self.assertEqual(core.parse_hm("14:00"), (14, 0))
+        self.assertEqual(core.parse_hm("９：３０"), (9, 30))
+        self.assertEqual(core.parse_hm("7"), (7, 0))
+        self.assertEqual(core.parse_hm("1405"), (14, 5))
+        for bad in ("", "24:00", "12:60", "あした", "1:2"):
+            self.assertIsNone(core.parse_hm(bad), bad)
+
+    def test_event_body(self):
+        tz = timezone(timedelta(hours=9))
+        d = date(2026, 12, 11)
+        self.assertEqual(core.event_body(" 打ち合わせ ", d, (14, 0), (15, 30), tz=tz), {
+            "summary": "打ち合わせ", "start": {"dateTime": "2026-12-11T14:00:00+09:00"},
+            "end": {"dateTime": "2026-12-11T15:30:00+09:00"}})
+        # 終わりが無ければ1時間後。終日は終わりが翌日（含まない）
+        self.assertEqual(core.event_body("a", d, (23, 30), None, tz=tz)["end"], {"dateTime": "2026-12-12T00:30:00+09:00"})
+        self.assertEqual(core.event_body("a", d, all_day=True), {
+            "summary": "a", "start": {"date": "2026-12-11"}, "end": {"date": "2026-12-12"}})
+        with self.assertRaises(ValueError):
+            core.event_body("", d, (14, 0))
+        with self.assertRaises(ValueError):
+            core.event_body("a", d, (15, 0), (14, 0), tz=tz)
+
+    def test_default_times(self):
+        self.assertEqual(core.default_times(datetime(2026, 12, 11, 14, 39)), ("15:00", "16:00"))
+        self.assertEqual(core.default_times(datetime(2026, 12, 11, 22, 10)), ("9:00", "10:00"))
+
+    def test_insert_and_errors(self):
+        class HttpErr(Exception):
+            status_code = 403
+        pages = {"a": [[]], "b": [[]], ("fail", "b"): HttpErr("forbidden")}
+        src = core.CalendarSource("unused.json", ["a", "b"], service=FakeService(pages))
+        body = core.event_body("x", date(2026, 12, 11), all_day=True)
+        self.assertEqual(src.insert(0, body)["id"], "new")
+        with self.assertRaises(core.AddEventError) as cm:
+            src.insert(1, body)
+        self.assertIn("権限", str(cm.exception))
+        self.assertEqual(src.calendar_names(), ["私用", "カレンダー 2"])   # メールアドレスの名前は出さない
 
 
 class MoonAndSunTests(unittest.TestCase):

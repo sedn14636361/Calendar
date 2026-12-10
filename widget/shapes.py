@@ -144,3 +144,13 @@ def rrect(master, w, h, radius, bg, fill=None, border=None, border_w=1.0):
         r.fill(lambda x, y: abs(sd_round_rect(x, y, m, m, w - m, h - m, radius) + border_w / 2.0) - border_w / 2.0,
                border)
     return r.photo(master)
+
+
+def plus(master, size, bg, color, arm, width=1.6):
+    """「+」の印。縦と横の線は、画像のちょうど真ん中で交わる（端は丸い）"""
+    r = Raster(size, size, bg)
+    c = size / 2.0
+    half = width / 2.0
+    r.fill(lambda x, y: min(sd_segment(x, y, c - arm, c, c + arm, c),
+                            sd_segment(x, y, c, c - arm, c, c + arm)) - half, color)
+    return r.photo(master)

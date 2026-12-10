@@ -8,6 +8,7 @@
 マウスを乗せると時計の右上に歯車が出て、押すとメニュー（Refresh・Always on top・Settings・Quit）。ドラッグで動かせる。
 """
 import calendar as pycal
+import ctypes
 import os
 import queue
 import sys
@@ -180,6 +181,47 @@ class Tweens:
 
 # ---------- Windows の画面まわり ----------
 
+class _LOGFONTW(ctypes.Structure if sys.platform == "win32" else object):
+    if sys.platform == "win32":
+        _fields_ = [("lfHeight", ctypes.c_long), ("lfWidth", ctypes.c_long), ("lfEscapement", ctypes.c_long),
+                    ("lfOrientation", ctypes.c_long), ("lfWeight", ctypes.c_long), ("lfItalic", ctypes.c_byte),
+                    ("lfUnderline", ctypes.c_byte), ("lfStrikeOut", ctypes.c_byte), ("lfCharSet", ctypes.c_byte),
+                    ("lfOutPrecision", ctypes.c_byte), ("lfClipPrecision", ctypes.c_byte),
+                    ("lfQuality", ctypes.c_byte), ("lfPitchAndFamily", ctypes.c_byte),
+                    ("lfFaceName", ctypes.c_wchar * 32)]
+
+
+def ime_font(widget):
+    """日本語入力の変換前の文字を、入力欄と同じ字体・大きさで出す。
+       Tk は変換中の窓の位置だけを決め、字体は渡さない（Windows の既定の字になる）ので、ここで渡す"""
+    if sys.platform != "win32":
+        return False
+    try:
+        f = tkfont.Font(root=widget, font=widget.cget("font"))
+        size = int(f.cget("size"))
+        height = -size if size < 0 else round(size * widget.winfo_fpixels("1p"))
+        imm = ctypes.windll.imm32
+        imm.ImmGetContext.restype = ctypes.c_void_p
+        imm.ImmGetContext.argtypes = [ctypes.c_void_p]
+        imm.ImmReleaseContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        imm.ImmSetCompositionFontW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        hwnd = widget.winfo_id()
+        himc = imm.ImmGetContext(hwnd)
+        if not himc:
+            return False
+        lf = _LOGFONTW()
+        lf.lfHeight = -abs(height)
+        lf.lfWeight = 700 if f.cget("weight") == "bold" else 400
+        lf.lfCharSet = 1                               # DEFAULT_CHARSET
+        lf.lfQuality = 5                               # CLEARTYPE_QUALITY
+        lf.lfFaceName = f.actual("family")[:31]
+        ok = bool(imm.ImmSetCompositionFontW(himc, ctypes.byref(lf)))
+        imm.ImmReleaseContext(hwnd, himc)
+        return ok
+    except Exception:
+        return False
+
+
 def round_corners(win):
     """Windows 11 では窓の角を丸くする（ほかの環境では何もしない）"""
     if sys.platform != "win32":
@@ -299,6 +341,7 @@ class CalendarWidget:
         self.selected = None
         self.due = ""                   # ToDo に付ける期日（YYYY-MM-DD）。小さなカレンダーで選ぶ
         self.picker = None
+        self.pick_for = "due"           # 小さなカレンダーで選ぶもの："due"（ToDo の期日）か "event"（予定の日）
         self.events = []               # 読めた予定（月をまたいで合わせたもの）
         self.months = {}               # {(年, 月): (予定, 読めなかった数, 読んだ時刻)}
         self.cal_error = None
@@ -414,12 +457,16 @@ class CalendarWidget:
         self.menu_panel = None
         self.settings_win = None
         self.today_panel = None
+        self.event_panel = None
+        self.cal_names = []
         self.today_more = None
         r.bind_all("<ButtonPress-1>", self._click_anywhere, add="+")
         r.bind_all("<ButtonPress-1>", self._drag_start, add="+")
         r.bind_all("<B1-Motion>", self._drag_move, add="+")
         r.bind_all("<ButtonRelease-1>", self._drag_end, add="+")
         r.bind_all("<Escape>", self._escape, add="+")
+        # 日本語入力の変換前の文字も、入力欄と同じ字体で（入力欄に入るたびに渡す）
+        r.bind_class("Entry", "<FocusIn>", lambda e: ime_font(e.widget), add="+")
         r.bind("<Enter>", lambda e: self._pointer_in(True), add="+")
         r.bind("<Leave>", lambda e: self.root.after(60, self._check_pointer), add="+")
         self._drag = None
@@ -487,8 +534,11 @@ class CalendarWidget:
             top = w.winfo_toplevel()
         except (AttributeError, tk.TclError):
             top = None
-        if self.picker and top is not self.picker and w is not self.due_cv:
+        if self.picker and top is not self.picker and w is not self.pick_anchor():
             self.close_picker()
+        tp = getattr(self, "time_pop", None)
+        if tp and top is not tp and w not in getattr(self, "ev_time_cv", {}).values():
+            self.close_time_list()
         on_gear = w is self.icon_cv and "gear" in self.icon_cv.gettags("current")
         if self.menu_panel and top is not self.menu_panel and not on_gear:
             self.close_menu()
@@ -496,9 +546,13 @@ class CalendarWidget:
             self.close_today_panel()
 
     def _escape(self, e=None):
-        self.close_picker()
+        if self.picker or getattr(self, "time_pop", None):
+            self.close_picker()                    # 小さなカレンダー・時刻の一覧だけ先に閉じる
+            self.close_time_list()
+            return
         self.close_menu()
         self.close_today_panel()
+        self.close_event_panel()
         self.leave_entry()
 
     def leave_entry(self):
@@ -518,7 +572,7 @@ class CalendarWidget:
     # --- ピンと歯車（マウスがウィジェットの上にあるときだけ見せる） ---
 
     def _pointer_in(self, inside):
-        if not inside and (self.menu_panel or self.settings_win or self.today_panel):
+        if not inside and (self.menu_panel or self.settings_win or self.today_panel or self.event_panel):
             return                                 # メニューや設定を開いているあいだは出したまま
         self.tw.go(("icons", "show"), self._icons_show, inside, ms=180)
 
@@ -914,7 +968,8 @@ class CalendarWidget:
     def _section_head(self, parent, left, right="", right_color="sub"):
         row = tk.Frame(parent, bg=C["bg"])
         row.pack(fill="x")
-        self._label(row, left, 10, "sub", bold=True, kind="num").pack(side="left")
+        row.head_label = self._label(row, left, 10, "sub", bold=True, kind="num")
+        row.head_label.pack(side="left")
         if right:
             self._label(row, right, 10, right_color, kind="num").pack(side="right")
         return row
@@ -1192,6 +1247,364 @@ class CalendarWidget:
         if win:
             self.tw.fade_window(win, False, ms=100, then=win.destroy)
             self._check_pointer()
+    # --- 予定の追加（UPCOMING の見出しの「+」を押すと、UPCOMING の欄に重なって開く） ---
+
+    def _add_event_button(self, head):
+        """見出しの右端に「+」。押すと予定を足す欄が開く（日を選んでいれば、その日で）"""
+        if not self.cal_src:
+            return
+        px = self.px
+        lab = head.head_label
+        f = self.font(10, "num", bold=True)
+        lab.update_idletasks()
+        H = lab.winfo_reqheight()
+        # 「+」は線で描き、真ん中を見出しの文字（UPCOMING）の大文字の高さの真ん中にそろえる
+        base = (H - f.metrics("linespace")) / 2 + f.metrics("ascent")
+        cy = base - self.cap(f) / 2
+        W = px(22)
+        b = tk.Canvas(head, width=W, height=H, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        b._interactive = True
+        # 線は画像にして、縦と横がちょうど真ん中で交わるようにする（Canvas の線は端数で太さがずれる）
+        size = px(15) | 1                           # 奇数の大きさにして、真ん中を画素の真ん中に
+        arm, lw = (size - 1) / 2 - px(1.5), max(1.6, px(1.8))
+        frames = self.img(("plus", size), lambda: self.frames(
+            C["accent_text"], C["accent"], lambda c: shapes.plus(self.root, size, C["bg"], c, arm, lw)))
+        cx = W - px(4) - size // 2
+        cy_i = int(round(cy))
+        item = b.create_image(cx, cy_i, image=frames[0])
+        b.pack(side="right")
+        b.plus_center = (cx, cy_i)
+        b.bind("<ButtonRelease-1>", lambda e: self.toggle_event_panel())
+        key = ("plus", "hover")
+        ap = lambda t: b.itemconfigure(item, image=frames[int(round(t * ANIM_STEPS))])
+        b.bind("<Enter>", lambda e: self.tw.go(key, ap, True))
+        b.bind("<Leave>", lambda e: self.tw.go(key, ap, False))
+        self.add_event_btn = b
+
+    def toggle_event_panel(self):
+        if self.event_panel:
+            self.close_event_panel()
+        else:
+            self.open_event_panel()
+
+    def _field(self, parent, w, h, hot=False):
+        """角の丸い枠（ToDo の期日の欄と同じ見た目）。触れると枠が濃くなる"""
+        px = self.px
+        cv = tk.Canvas(parent, width=w, height=h, bg=C["bg"], highlightthickness=0, bd=0)
+        cv._interactive = True
+        fr = self.img(("field", w, h), lambda: self.frames(C["faint"], C["sub"], lambda c: shapes.rrect(
+            self.root, w, h, px(9), C["bg"], border=c, border_w=max(1.0, px(1)))))
+        item = cv.create_image(0, 0, anchor="nw", image=fr[0])
+        if hot:
+            cv.configure(cursor="hand2")
+            key = ("field", str(cv))
+            apply = lambda t: cv.itemconfigure(item, image=fr[int(round(t * ANIM_STEPS))])
+            cv.bind("<Enter>", lambda e: self.tw.go(key, apply, True), add="+")
+            cv.bind("<Leave>", lambda e: self.tw.go(key, apply, False), add="+")
+        return cv
+
+    def open_event_panel(self):
+        if self.event_panel or not self.cal_src:
+            return
+        px = self.px
+        self.close_today_panel()
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        self.event_panel = win
+        self.ev_busy = False
+        self.ev_all_day = False
+        self.ev_cal = 0
+        body = tk.Frame(win, bg=C["bg"])
+        body.pack(padx=px(14), pady=(px(10), px(14)), fill="both")
+        W = self.LW
+
+        head = self._section_head(body, "NEW EVENT")
+        close = self._label(head, "✕", 11, "sub")
+        close.pack(side="right")
+        close.bind("<ButtonRelease-1>", lambda e: self.close_event_panel())
+        self._hover_fg(close, "sub", "text")
+
+        # 予定の名前
+        self.ev_title = self._entry(body, "予定の名前", 13)
+        self.ev_title.pack(fill="x", pady=(px(10), 0))
+        tk.Frame(body, bg=C["faint"], height=max(1, px(1))).pack(fill="x", pady=(px(2), px(10)))
+        self.ev_title.bind("<Return>", lambda e: self.submit_event())
+
+        # 日（押すと小さなカレンダー）・始まり〜終わりの時刻・終日
+        bh = px(32)
+        line = tk.Frame(body, bg=C["bg"])
+        line.pack(fill="x")
+        dw = px(100)
+        self.ev_day_cv = self._field(line, dw, bh, hot=True)
+        self.ev_day_cv.create_text(px(12), bh / 2, anchor="w", text="", fill=C["text"], font=self.font(12),
+                                   tags=("day_t",))
+        self.ev_day_cv.create_text(dw - px(12), bh / 2, anchor="e", text="▾", fill=C["sub"],
+                                   font=self.font(10, "num"))
+        self.ev_day_cv.pack(side="left")
+        self.ev_day_cv.bind("<ButtonRelease-1>", lambda e: (self.close_time_list(), self.toggle_picker("event")))
+
+        # 始まり・終わりの時刻（押すと15分きざみの一覧が開く）
+        tw_ = px(58)
+        s0, e0 = core.default_times(self.now_fn())
+        self.ev_time = {"start": core.parse_hm(s0), "end": core.parse_hm(e0)}
+        self.ev_time_cv = {}
+        self.time_pop = None
+        for i, which in enumerate(("start", "end")):
+            if i:
+                self.ev_dash = self._label(line, "–", 12, "sub", kind="num")
+                self.ev_dash.pack(side="left", padx=px(3))
+            cv = self._field(line, tw_, bh, hot=True)
+            cv.create_text(tw_ / 2 - px(5), bh / 2, text="", fill=C["text"], font=self.font(12, "num"),
+                           tags=("time_t",))
+            cv.create_text(tw_ - px(9), bh / 2, anchor="e", text="▾", fill=C["sub"], font=self.font(9, "num"),
+                           tags=("time_a",))
+            cv.pack(side="left", padx=(px(6) if i == 0 else 0, 0))
+            cv.bind("<ButtonRelease-1>", lambda e, w_=which: self.toggle_time_list(w_))
+            self.ev_time_cv[which] = cv
+        self._render_times()
+
+        self.ev_allday_lbl = self._label(line, "終日", 12, "sub")
+        self.ev_allday_lbl.pack(side="right")
+        self.ev_allday_lbl.bind("<ButtonRelease-1>", lambda e: self.toggle_all_day())
+        self.ev_allday_lbl._interactive = True
+        self.ev_allday_lbl.configure(cursor="hand2")
+
+        # 追加先のカレンダー（2つ以上あるときだけ。押すたびに次へ）と、追加のボタン
+        foot = tk.Frame(body, bg=C["bg"])
+        foot.pack(fill="x", pady=(px(12), 0))
+        self.ev_cal_lbl = None
+        if len(self.cal_src.ids) > 1:
+            self.ev_cal_lbl = self._label(foot, "", 11, "sub")
+            self.ev_cal_lbl.pack(side="left")
+            self.ev_cal_lbl.bind("<ButtonRelease-1>", lambda e: self.cycle_event_calendar())
+            self._hover_fg(self.ev_cal_lbl, "sub", "text")
+            if not self.cal_names:
+                self._run("cal_names", self.cal_src.calendar_names)
+        bw = px(64)
+        self.ev_add_cv = tk.Canvas(foot, width=bw, height=bh, bg=C["bg"], highlightthickness=0, bd=0, cursor="hand2")
+        self.ev_add_cv._interactive = True
+        self.ev_add_item = self.ev_add_cv.create_image(0, 0, anchor="nw", image=self.add_frames[0])
+        self.ev_add_cv.create_text(bw / 2, bh / 2, text="追加", fill=C["today_text"], font=self.font(13, bold=True),
+                                   tags=("add_t",))
+        self.ev_add_cv.pack(side="right")
+        key = ("evadd", "hover")
+        ap = lambda t: self.ev_add_cv.itemconfigure(self.ev_add_item, image=self.add_frames[int(round(t * ANIM_STEPS))])
+        self.ev_add_cv.bind("<Enter>", lambda e: self.tw.go(key, ap, True))
+        self.ev_add_cv.bind("<Leave>", lambda e: self.tw.go(key, ap, False))
+        self.ev_add_cv.bind("<ButtonPress-1>", lambda e: self.ev_add_cv.itemconfigure(
+            self.ev_add_item, image=self.add_pressed))
+        self.ev_add_cv.bind("<ButtonRelease-1>", lambda e: (ap(1.0), self.submit_event()))
+        # うまくいかなかったときの理由（ふだんは空）
+        self.ev_msg = tk.Label(body, text="", bg=C["bg"], fg=C["accent_text"], font=self.font(10), anchor="w",
+                               justify="left", wraplength=W)
+        self.ev_msg.pack(fill="x", pady=(px(6), 0))
+        tk.Frame(body, bg=C["bg"], width=W, height=1).pack()
+
+        self.ev_head = head
+        self.set_event_day(self.selected if self.selected and self.selected >= self.today else self.today)
+        self._render_event_calendar()
+        win.update_idletasks()
+        # 「NEW EVENT」の文字が「UPCOMING」の文字にちょうど重なる位置に出す（上に跳ねたりしない）
+        x, y = self.event_panel_pos(win)
+        win.geometry(f"+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=120)
+        self.ev_title.focus_force()
+        self.ev_title.event_generate("<FocusIn>")
+
+    def event_panel_pos(self, win):
+        """窓の中の「NEW EVENT」の位置を測り、それが本体の見出しの文字と同じ場所に来る窓の位置。
+           画面の下にはみ出すときだけ、はみ出すぶん上にずらす"""
+        # 窓の中の「NEW EVENT」の位置：枠の太さ＋余白、行の中では上下の真ん中（窓を出す前なので、求めた大きさから計算）
+        lab = self.ev_head.head_label
+        border = int(win.cget("highlightthickness"))
+        inner = (border + self.px(14),
+                 border + self.px(10) + (self.ev_head.winfo_reqheight() - lab.winfo_reqheight()) // 2)
+        target = self.detail_box.winfo_children()[0].head_label if self.detail_box.winfo_children() else None
+        if target is not None:
+            tx, ty = target.winfo_rootx(), target.winfo_rooty()
+        else:
+            tx, ty = self.detail_box.winfo_rootx(), self.detail_box.winfo_rooty()
+        x, y = tx - inner[0], ty - inner[1]
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        area = core.area_at(tx, ty, self.screen_areas())
+        x = max(area[0], min(x, area[2] - w))
+        y = max(area[1], min(y, area[3] - h))
+        return x, y
+
+    def set_event_day(self, d):
+        self.ev_day = d
+        text = "今日" if d == self.today else ("明日" if d == self.today + timedelta(days=1)
+                                             else f"{d.month}/{d.day}（{WEEK_JA[d.weekday()]}）")
+        self.ev_day_cv.itemconfigure("day_t", text=text)
+        if self.picker:
+            self._render_picker()
+
+    def toggle_all_day(self):
+        """終日にすると、時刻の欄は薄くなって使わない"""
+        self.ev_all_day = not self.ev_all_day
+        on = self.ev_all_day
+        self.ev_allday_lbl.configure(fg=C["accent_text"] if on else C["sub"], font=self.font(12, bold=on))
+        self.close_time_list()
+        self._render_times()
+        self.ev_dash.configure(fg=C["faint"] if on else C["sub"])
+
+    # --- 時刻の一覧（始まり・終わりの欄を押すと、欄のすぐ下に開く） ---
+
+    def _render_times(self):
+        off = self.ev_all_day
+        for which, cv in self.ev_time_cv.items():
+            h, m = self.ev_time[which]
+            cv.itemconfigure("time_t", text=f"{h}:{m:02d}", fill=C["faint"] if off else C["text"])
+            cv.itemconfigure("time_a", fill=C["faint"] if off else C["sub"])
+            cv.configure(cursor="" if off else "hand2")
+
+    def time_choices(self, which):
+        """一覧に出す時刻。終わりは始まりより後だけ（15分きざみ。最後は 23:59）"""
+        all_ = [(h, m) for h in range(24) for m in (0, 15, 30, 45)]
+        if which == "end":
+            st = self.ev_time["start"]
+            all_ = [t for t in all_ if t > st] + [(23, 59)]
+        return all_
+
+    def set_event_time(self, which, t):
+        """時刻を決める。始まりを動かしたら、終わりも同じ長さのまま動かす"""
+        if which == "start":
+            old_s, old_e = self.ev_time["start"], self.ev_time["end"]
+            length = (old_e[0] * 60 + old_e[1]) - (old_s[0] * 60 + old_s[1])
+            end = t[0] * 60 + t[1] + max(15, length)
+            self.ev_time["start"] = t
+            self.ev_time["end"] = divmod(min(end, 23 * 60 + 59), 60)
+        else:
+            self.ev_time["end"] = t
+        self._render_times()
+        self.close_time_list()
+
+    def toggle_time_list(self, which):
+        if self.ev_all_day:
+            return
+        same = self.time_pop is not None and self.time_for == which
+        self.close_time_list()
+        if not same:
+            self.open_time_list(which)
+
+    def open_time_list(self, which):
+        px = self.px
+        self.close_picker()
+        self.time_for = which
+        anchor_cv = self.ev_time_cv[which]
+        choices = self.time_choices(which)
+        cur = self.ev_time[which]
+        row_h, rows = px(30), 6
+        w = int(anchor_cv["width"]) + px(12)
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=C["bg"], highlightthickness=max(1, px(1)), highlightbackground=C["border"])
+        win.attributes("-topmost", True)
+        self.time_pop = win
+        cv = tk.Canvas(win, width=w, height=row_h * rows, bg=C["bg"], highlightthickness=0, bd=0)
+        cv._interactive = True
+        cv.pack(padx=px(4), pady=px(4))
+        self.time_cv = cv
+        radius = px(7)
+        fr = self.img(("timerow", w - px(8), row_h - px(4)), lambda: self.frames(
+            C["bg"], C["day_hover"], lambda c: shapes.rrect(self.root, w - px(8), row_h - px(4), radius, C["bg"], fill=c)))
+        for i, t in enumerate(choices):
+            y = i * row_h
+            tag = f"t{i}"
+            chosen = t == cur
+            cv.create_rectangle(0, y, w, y + row_h, outline="", fill=C["bg"], tags=(tag,))
+            item = cv.create_image(w / 2, y + row_h / 2, image=fr[-1] if chosen else fr[0], state="disabled")
+            cv.create_text(w / 2, y + row_h / 2, text=f"{t[0]}:{t[1]:02d}", state="disabled",
+                           fill=C["accent"] if chosen else C["text"], font=self.font(12, "num", bold=chosen))
+            if not chosen:
+                key = ("timerow", tag)
+                ap = lambda p, item=item: cv.itemconfigure(item, image=fr[int(round(p * ANIM_STEPS))])
+                cv.tag_bind(tag, "<Enter>", lambda e, k=key, a=ap: (cv.configure(cursor="hand2"), self.tw.go(k, a, True)))
+                cv.tag_bind(tag, "<Leave>", lambda e, k=key, a=ap: (cv.configure(cursor=""), self.tw.go(k, a, False)))
+            cv.tag_bind(tag, "<ButtonRelease-1>", lambda e, t=t, w_=which: self.set_event_time(w_, t))
+        total = row_h * len(choices)
+        cv.configure(scrollregion=(0, 0, w, total), yscrollincrement=row_h)
+        # 選んでいる時刻が、上から2行目に来るように
+        idx = choices.index(cur) if cur in choices else 0
+        cv.yview_moveto(max(0, idx - 1) * row_h / total)
+
+        def wheel(e):
+            cv.yview_scroll(-1 if (e.delta > 0 or getattr(e, "num", 0) == 4) else 1, "units")
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            cv.bind(seq, wheel)
+        win.update_idletasks()
+        x0, y0 = anchor_cv.winfo_rootx(), anchor_cv.winfo_rooty()
+        anchor = (x0, y0, x0 + anchor_cv.winfo_width(), y0 + anchor_cv.winfo_height())
+        area = core.area_at(x0, y0, self.screen_areas())
+        x, y = core.popup_pos(anchor, (win.winfo_reqwidth(), win.winfo_reqheight()), area, gap=px(6))
+        win.geometry(f"+{x}+{y}")
+        if self.background:
+            win.attributes("-alpha", 0.0)
+        win.deiconify()
+        if self.background:
+            round_corners(win)
+            self.tw.fade_window(win, True, ms=120)
+
+    def close_time_list(self):
+        win, self.time_pop = getattr(self, "time_pop", None), None
+        if win:
+            self.tw.fade_window(win, False, ms=100, then=win.destroy)
+
+    def cycle_event_calendar(self):
+        self.ev_cal = (self.ev_cal + 1) % len(self.cal_src.ids)
+        self._render_event_calendar()
+
+    def _render_event_calendar(self):
+        if not self.ev_cal_lbl:
+            return
+        names = self.cal_names or [f"カレンダー {i + 1}" for i in range(len(self.cal_src.ids))]
+        self.ev_cal_lbl.configure(text="追加先：" + self.fit(names[self.ev_cal], self.font(11), self.LW // 2) + "  ⇄")
+
+    def submit_event(self):
+        """入れた内容で予定を足す（通信は別のスレッドで。終わるまでボタンは「追加中」）"""
+        if not self.event_panel or self.ev_busy:
+            return
+        title = self._entry_value(self.ev_title)
+        try:
+            start, end = self.ev_time["start"], self.ev_time["end"]
+            body = core.event_body(title, self.ev_day, start, end, self.ev_all_day)
+        except ValueError as e:
+            self.ev_msg.configure(text=str(e))
+            return
+        self.ev_msg.configure(text="")
+        self.ev_busy = True
+        self.ev_add_cv.itemconfigure("add_t", text="…")
+        day, index = self.ev_day, self.ev_cal
+        self._run("add_event", lambda: (self.cal_src.insert(index, body), day)[1])
+
+    def _event_added(self, day, err):
+        if err is not None:
+            if self.event_panel:
+                self.ev_busy = False
+                self.ev_add_cv.itemconfigure("add_t", text="追加")
+                self.ev_msg.configure(text=str(err))
+            return
+        self.close_event_panel()
+        self.refresh_calendar(months=sorted({(day.year, day.month)} | set(self.months_needed())))
+
+    def close_event_panel(self):
+        win, self.event_panel = self.event_panel, None
+        if win:
+            if self.picker and self.pick_for == "event":
+                self.close_picker()
+            self.close_time_list()
+            self.tw.fade_window(win, False, ms=100, then=win.destroy)
+            self._check_pointer()
+
     def _canvas_hover_text(self, cv, tag, base, hot):
         key = ("cvtext", str(cv), tag)
         apply = lambda t: cv.itemconfigure(tag + "_t", fill=shapes.lerp(C[base], C[hot], t))
@@ -1219,7 +1632,7 @@ class CalendarWidget:
         radius = px(7)
         hover_frames = self.img(("hoverr", cell_w, cell_h), lambda: self.frames(
             C["bg"], C["day_hover"], lambda c: shapes.rrect(self.root, cell_w, cell_h, radius, C["bg"], fill=c)))
-        due = self.due
+        due = self._pick_value() if pick_mode else ""
         for wi, week in enumerate(weeks):
             for di, d in enumerate(week):
                 cx = col_w * di + col_w / 2
@@ -1278,7 +1691,7 @@ class CalendarWidget:
                 cv.tag_bind(tag, "<Enter>", lambda e, k=key, a=apply: (cv.configure(cursor="hand2"), self.tw.go(k, a, True)))
                 cv.tag_bind(tag, "<Leave>", lambda e, k=key, a=apply: (cv.configure(cursor=""), self.tw.go(k, a, False)))
                 if pick_mode:
-                    cv.tag_bind(tag, "<ButtonRelease-1>", lambda e, d=d: self.set_due(d, close=True))
+                    cv.tag_bind(tag, "<ButtonRelease-1>", lambda e, d=d: self._pick_set(d))
                 else:
                     cv.tag_bind(tag, "<Button-1>", lambda e, d=d: self.select(d))
 
@@ -1322,6 +1735,7 @@ class CalendarWidget:
             head = f"{wd(d)}, {MONTHS_SHORT[d.month]} {d.day}"
             hol = self.holidays.get(d)
             row = self._section_head(box, head)
+            self._add_event_button(row)
             if hol:
                 self._label(row, " · " + hol, 10, "accent_text", bold=True).pack(side="left")
             close = self._label(row, "✕", 11, "sub")
@@ -1341,7 +1755,7 @@ class CalendarWidget:
                 self._label(box, f"+{len(evs) - len(shown)} more", 10, "sub", kind="num").pack(anchor="e")
             return
         # 日を選んでいないときは、明日から先の予定
-        self._section_head(box, "UPCOMING")
+        self._add_event_button(self._section_head(box, "UPCOMING"))
         start = self.today + timedelta(days=1)
         table = core.events_by_day(self.events, start, start + timedelta(days=45))
         items = []
@@ -1599,15 +2013,35 @@ class CalendarWidget:
         elif self.picker:
             self._render_picker()
 
-    def toggle_picker(self):
+    def toggle_picker(self, target="due"):
         if self.picker:
+            same = self.pick_for == target
+            self.close_picker()
+            if same:
+                return
+        self.pick_for = target
+        self.open_picker()
+
+    def pick_anchor(self):
+        """小さなカレンダーを開いた欄（ToDo の期日か、予定の日）"""
+        return self.ev_day_cv if self.pick_for == "event" and self.event_panel else self.due_cv
+
+    def _pick_value(self):
+        if self.pick_for == "event":
+            return self.ev_day.isoformat()
+        return self.due
+
+    def _pick_set(self, d):
+        if self.pick_for == "event":
+            if d is not None:
+                self.set_event_day(d)
             self.close_picker()
         else:
-            self.open_picker()
+            self.set_due(d, close=True)
 
     def picker_pos(self, size):
-        """小さなカレンダーを出す位置：期日の欄があるモニターの中で、欄のすぐ下（はみ出すなら上）"""
-        cv = self.due_cv
+        """小さなカレンダーを出す位置：開いた欄があるモニターの中で、欄のすぐ下（はみ出すなら上）"""
+        cv = self.pick_anchor()
         x0, y0 = cv.winfo_rootx(), cv.winfo_rooty()
         anchor = (x0, y0, x0 + cv.winfo_width(), y0 + cv.winfo_height())
         area = core.area_at((anchor[0] + anchor[2]) // 2, (anchor[1] + anchor[3]) // 2, self.screen_areas())
@@ -1618,7 +2052,8 @@ class CalendarWidget:
             return
         px = self.px
         self.leave_entry()
-        d0 = date.fromisoformat(self.due) if self.due else self.today
+        v = self._pick_value()
+        d0 = date.fromisoformat(v) if v else self.today
         self.pick_month = date(d0.year, d0.month, 1)
         win = tk.Toplevel(self.root)
         win.withdraw()
@@ -1649,13 +2084,14 @@ class CalendarWidget:
         foot = px(26)
         self._month_header(cv, self.pick_month, w, self._pick_move)
         self._draw_month(cv, self.pick_month, w, h - foot, px(28), pick_mode=True)
-        cv.create_text(0, h - foot / 2, anchor="w", text="期日なし", fill=C["sub"], font=self.font(11),
-                       tags=("clear", "clear_t"))
-        cv.tag_bind("clear", "<ButtonRelease-1>", lambda e: self.set_due(None, close=True))
-        self._canvas_hover_text(cv, "clear", "sub", "text")
+        if self.pick_for == "due":
+            cv.create_text(0, h - foot / 2, anchor="w", text="期日なし", fill=C["sub"], font=self.font(11),
+                           tags=("clear", "clear_t"))
+            cv.tag_bind("clear", "<ButtonRelease-1>", lambda e: self.set_due(None, close=True))
+            self._canvas_hover_text(cv, "clear", "sub", "text")
         cv.create_text(w - px(4), h - foot / 2, anchor="e", text="今日", fill=C["accent_text"],
                        font=self.font(11, bold=True), tags=("ptoday", "ptoday_t"))
-        cv.tag_bind("ptoday", "<ButtonRelease-1>", lambda e: self.set_due(self.today, close=True))
+        cv.tag_bind("ptoday", "<ButtonRelease-1>", lambda e: self._pick_set(self.today))
         self._canvas_hover_text(cv, "ptoday", "accent_text", "accent")
 
     def _pick_move(self, step):
@@ -1999,6 +2435,13 @@ class CalendarWidget:
                 changed.add("weather")
             elif name == "todo":
                 changed.add("todo")
+            elif name == "add_event":
+                self._event_added(res, err)
+            elif name == "cal_names":
+                if err is None and res:
+                    self.cal_names = res
+                    if self.event_panel:
+                        self._render_event_calendar()
         if "calendar" in changed:
             self.render_today()
             self.render_calendar()
