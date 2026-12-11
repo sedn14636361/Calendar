@@ -177,7 +177,6 @@ button.wd { font: inherit; font-size: 12px; padding: 2px 0; border-radius: 4px; 
 .paint.m-o b { color: var(--ok); } .paint.m-t b { color: var(--maybe); } .paint.m-x b { color: var(--ng); }
 .paint.manual { border-color: var(--ink-soft); background: var(--sheet); }
 .paint.manual b::after { content: "・"; font-size: 11px; vertical-align: top; }
-.paint.m-o:not(.auto) { background: var(--heat2); } .paint.m-o:not(.auto) b { color: var(--heat-ink2); }
 .detail { display: grid; gap: 10px; border: 1px dashed var(--rule); border-radius: var(--r); padding: 12px; }
 .preview, .shared { display: grid; gap: 8px; }
 .preview { border-left: 3px solid var(--ai); padding-left: 10px; }
@@ -244,14 +243,13 @@ details.box > summary { cursor: pointer; }
 .paint b { flex: 1; text-align: center; font-size: 16px; line-height: 1; padding-right: 6px; }
 .paint.m-o b { color: var(--ok); } .paint.m-t b { color: var(--maybe); } .paint.m-x b { color: var(--ng); } .paint.m-none b { color: var(--ink-soft); }   /* 未入力の「−」も文字なので 4.5:1 以上（罫の色では 1.6:1 しかなかった） */
 .paint.auto b { font-weight: 400; }   /* 自動の印は細字で見分ける（透明度を下げると、地とのコントラストが足りなくなる） */
-.paint.manual.m-o { background: var(--heat2); } .paint.manual.m-o b { color: var(--heat-ink2); }
 .paint:focus-within { outline: 2px solid var(--ai); outline-offset: 1px; }
 .paint::after { content: "▾"; position: absolute; right: 3px; top: 50%; transform: translateY(-50%); font-size: 9px; color: var(--ink-soft); pointer-events: none; }
 
 /* 手で選んだ枠（まとめて選択で変わらない）は太字・枠付き */
 .paint.fixed { border: 1.5px solid var(--ink-soft); background: var(--sheet); }
 .paint.fixed b { font-weight: 800; }
-.paint.fixed.m-o { background: var(--heat2); } .paint.fixed.m-o b { color: var(--heat-ink2); }
+/* ○ の枠には地の色を付けない（画面がうるさくなるため。利用者の指定）。○ は記号の色（--ok）だけで出す。固定の枠は太字と枠線で見分ける */
 /* 昼と夜の時間帯を選ぶ欄 */
 .slots { display: grid; gap: 6px; }
 .slot-row { display: grid; grid-template-columns: 2em minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; max-width: 26em; }
@@ -463,4 +461,22 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 @media (max-width: 700px) {
   .tone { margin: 6px 0; }               /* スマホ：雰囲気の上下に余白 */
   #copyUrl { display: none; }            /* スマホ：URL をコピーは出さない（利用者の指定） */
+}
+
+/* ---------- スマホの複数選択モード：保存のバーの上の段のツールバー（利用者の指定：案B） ----------
+   昼・夜 と ○△✕・消す を、画面の下に貼り付く保存のバーに入れて、カレンダーのどこを見ていても押せるようにする。
+   右下に浮かぶ「複数選択モード ✕」の代わりに、同じボタンを「保存する」の左に置く。PC（幅 701px 以上）では出さない */
+.savebar .picktools, .savebar .pickend { display: none; }
+@media (max-width: 700px) {
+  .savebar.picking { box-shadow: 0 -2px 8px rgba(0, 0, 0, .10); }
+  .savebar.picking .picktools { display: flex; flex: 1 0 100%; align-items: center; gap: 4px; padding-bottom: 8px; border-bottom: 1px dashed var(--rule); }
+  /* 6つのボタンを1行に収める。幅 360px の画面では少し縮む（押せる大きさの最低基準 WCAG 2.2 の 2.5.8 の 24px は満たす。高さは 44px） */
+  .savebar.picking .picktools button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 4px 2px; justify-content: center; }
+  .savebar.picking .picktools .tg.on { padding-left: 2px; padding-right: 2px; }
+  .savebar.picking .picktools .sep { flex: none; width: 1px; align-self: stretch; margin: 4px 2px; background: var(--rule); }
+  .savebar.picking .pickend { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 14px; }
+  .savebar.picking .pickend b { font-size: 16px; }
+  /* 「保存していない変更があります」は置き場所が無いので、読み上げにだけ伝える（「保存する」が濃い色になることで見て分かる） */
+  .savebar.picking .status { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .pickfloat { display: none; }
 }
