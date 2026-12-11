@@ -844,9 +844,14 @@ function renderEditor() {
       renderEditor();
     } });
   const evDays = S.data.event.days, wdOf = (x) => dateOf(x).getDay();
-  const slotBtns = ["d", "n"].map((slot) => el("button", { type: "button", class: "tg" + (S.bulkSlots.has(slot) ? " on" : ""),
-    "aria-pressed": String(S.bulkSlots.has(slot)), onclick: () => { toggleSet(S.bulkSlots, slot); renderEditor(); } }, slotLabel(slot)));
+  // 時間帯のボタンと「選んだ枠に」のボタンは、まとめて選択の欄と、スマホの複数選択モードのツールバー（保存のバーの上の段）の両方に出す。
+  // ツールバーは狭いので、時間帯は「昼」「夜」だけを出し、時刻は読み上げの名前に入れる
+  const slotBtns = (short) => ["d", "n"].map((slot) => el("button", { type: "button", class: "tg" + (S.bulkSlots.has(slot) ? " on" : ""),
+    "aria-pressed": String(S.bulkSlots.has(slot)), "aria-label": short ? slotLabel(slot) : null,
+    onclick: () => { toggleSet(S.bulkSlots, slot); renderEditor(); } }, short ? SLOT_TEXT[slot] : slotLabel(slot)));
   const { targets } = bulkTargets();
+  const applyBtns = () => [["o", "○"], ["t", "△"], ["x", "✕"], ["clear", clearName]].map(([k, label]) =>
+    el("button", { type: "button", class: `apply pen-${k}`, disabled: !targets.length, onclick: () => paintBulk(k) }, label));
   const bulk = el("div", { class: "bulk" },
     el("p", { class: "cap", text: "まとめて選択" }),
     el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "曜日" }), el("div", { class: "tgs" }, ...wdBtns),
@@ -862,12 +867,10 @@ function renderEditor() {
       el("button", { type: "button", class: "small clearsel", disabled: !S.bulkDates.size, text: "選択解除",
         onclick: () => { S.bulkDates = new Set(); S.tapDates = new Set(); renderEditor(); } }),
       el("span", { class: "note", text: S.bulkDates.size ? `${S.bulkDates.size}日を選んでいます` : "" })),
-    el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "時間帯" }), el("div", { class: "tgs" }, ...slotBtns)),
-    el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "選んだ枠に" }),
-      el("div", { class: "tgs" }, ...[["o", "○"], ["t", "△"], ["x", "✕"], ["clear", clearName]].map(([k, label]) =>
-        el("button", { type: "button", class: `apply pen-${k}`, disabled: !targets.length, onclick: () => paintBulk(k) }, label)))));
+    el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "時間帯" }), el("div", { class: "tgs" }, ...slotBtns(false))),
+    el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "選んだ枠に" }), el("div", { class: "tgs" }, ...applyBtns())));
   if (tab === "input") area.append(el("p", { class: "note", text: p.mode === "detail"
-    ? "予定から ○✕ が自動で付きます。分からない枠はメニューで △ に。メニューで選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。"
+    ? "読み込んだ予定から ○✕ が、メニューで選んだのと同じ固定の印（太字）で付きます。分からない枠はメニューで △ に。固定の枠は、複数選択モードでだけ上書きできます。"
     : "「昼」「夜」のメニューで ○△✕ を選びます。メニューで選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。" }));
   if (tab === "input") area.append(bulk);
 
@@ -913,8 +916,15 @@ function renderEditor() {
     onclick: () => setPickMode(false) }, el("span", { text: "複数選択モード" }), el("b", { "aria-hidden": "true", text: "✕" })));
   if (p.mode === "detail" && Object.keys(p.marks).length) box.append(el("div", { class: "row" }, el("button", { type: "button", class: "small", text: "手で付けた印をすべて消す（自動に戻す）", onclick: () => { p.marks = {}; p.fixed = {}; S.unsaved = true; renderEditor(); } })));
 
-  // 保存のバー：変更は「保存する」を押すまで反映しない（利用者の指定）
-  box.append(el("div", { class: "savebar" + (S.unsaved ? " unsaved" : "") },
+  // 保存のバー：変更は「保存する」を押すまで反映しない（利用者の指定）。
+  // スマホ（幅 700px 以下）の複数選択モードの間は、バーの上の段に 昼・夜 と ○△✕・消す を出し、「保存する」の左に「複数選択モード ✕」を置く。
+  // バーは画面の下に貼り付くので、カレンダーのどこを見ていても押せる（利用者の指定。見せる・隠すは app.css の幅の条件で決める）
+  const picking = S.pickMode && tab === "input";
+  box.append(el("div", { class: "savebar" + (S.unsaved ? " unsaved" : "") + (picking ? " picking" : "") },
+    picking ? el("div", { class: "picktools", role: "group", "aria-label": "選んだ日に付ける" },
+      ...slotBtns(true), el("span", { class: "sep", "aria-hidden": "true" }), ...applyBtns()) : null,
+    picking ? el("button", { type: "button", class: "pickend", "aria-label": "複数選択モードを終える", onclick: () => setPickMode(false) },
+      el("span", { text: "複数選択モード" }), el("b", { "aria-hidden": "true", text: "✕" })) : null,
     el("p", { class: "status", id: "saveState", role: "status", text: S.saving ? "保存しています…" : S.unsaved ? "保存していない変更があります" : (S.savedOnce ? "保存しました" : "") }),
     el("button", { type: "button", id: "saveBtn", class: "primary", disabled: !S.unsaved || S.saving, onclick: () => saveNow({}) }, "保存する")));
   box.append(el("div", { class: "row foot-row" },
@@ -1087,8 +1097,8 @@ function detailPanel(p) {
       keys.length ? list : el("p", { class: "note", text: "期間内の予定（✕）はありませんでした" }),
       pv.format === "あわせ暦のエクスポート" ? importNote(p, pv) : null,
       el("div", { class: "row" },
-        el("button", { type: "button", class: "primary", text: p.busy_set ? "今の予定と置き換えて共有" : "この時間を共有する", onclick: () => shareImport(p, pv.busy, pv.tent) }),
-        p.busy_set ? el("button", { type: "button", text: "今の予定に足して共有", onclick: () => { const b = unionBusy(p.busy, pv.busy); shareImport(p, b, pv.tent); } }) : null,
+        el("button", { type: "button", class: "primary", text: p.busy_set ? "今の予定と置き換えて共有" : "この時間を共有する", onclick: () => shareImport(p, pv.busy, pv.tent, true) }),
+        p.busy_set ? el("button", { type: "button", text: "今の予定に足して共有", onclick: () => { const b = unionBusy(p.busy, pv.busy); shareImport(p, b, pv.tent, false); } }) : null,
         el("button", { type: "button", class: "small", text: "やめる", onclick: () => { S.pending = null; renderEditor(); } }))));
   }
 
@@ -1099,7 +1109,7 @@ function detailPanel(p) {
   // 予定を1つ消した直後は「元に戻す」を出す（確認の窓は、何件も消すときに煩わしいので出さない）
   if (S.undo && S.undo.pid === p.id) shared.append(el("div", { class: "row undo", role: "status" },
     el("span", { text: `${S.undo.text} を消しました` }),
-    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveNow({ busy: u.busy, busy_days: keepBusyDays(p) }); } })));
+    el("button", { type: "button", class: "small", text: "元に戻す", onclick: () => { const u = S.undo; S.undo = null; saveBusy(p, u.busy); } })));
   if (keys.length) {
     const ul = el("ul", { class: "ivs" });
     const span = (s, e) => (s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}`);
@@ -1108,7 +1118,7 @@ function detailPanel(p) {
       el("button", { type: "button", class: "small del", "aria-label": `${md(iso)} ${span(s, e)} の予定を消す`, text: "✕", onclick: () => {
         const b = JSON.parse(JSON.stringify(p.busy)); b[iso].splice(i, 1); if (!b[iso].length) delete b[iso];
         S.undoNext = { pid: p.id, busy: JSON.parse(JSON.stringify(p.busy)), text: `${md(iso)} ${span(s, e)}` };
-        saveNow({ busy: b, busy_days: keepBusyDays(p) }); } }),
+        saveBusy(p, b); } }),
       el("span", { class: "d", text: md(iso) }),
       el("span", { text: s === 0 && e === 1440 ? "終日" : `${fmtHM(s)}–${fmtHM(e)}` }))));
     shared.append(ul);
@@ -1124,9 +1134,9 @@ function detailPanel(p) {
       let iv;
       if (allDay.checked) iv = [0, 1440];
       else { const s = toMin(sIn.value || "0:0"); let e = toMin(eIn.value || "0:0"); if (e === 0) e = 1440; if (!(e > s)) { setStatus("終了は開始より後にしてください（日をまたぐ予定は2つに分けてください）", true, "dStatus"); return; } iv = [s, e]; }
-      saveNow({ busy: unionBusy(p.busy, { [dSel.value]: [iv] }), busy_days: keepBusyDays(p) });
+      saveBusy(p, unionBusy(p.busy, { [dSel.value]: [iv] }));
     } })));
-  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveNow({ busy: {}, busy_days: keepBusyDays(p) }); } })));
+  if (p.busy_set) shared.append(el("div", { class: "row" }, el("button", { type: "button", class: "small danger", text: "共有中の予定をすべて消す", onclick: () => { if (confirm("共有中の予定をすべて消します（すべて ○ になります）")) saveBusy(p, {}); } })));
   box.append(shared);
   return box;
 }
@@ -1167,11 +1177,41 @@ function applyTentative(p, busy, tent) {
   }
   return { marks, fixed, n };
 }
-function shareImport(p, busy, tent) {
+/* 共有する予定から決まる印（autoMark と同じ判定を、渡した予定と、読み込んだ候補日の記録で行う） */
+function markFrom(busy, days, iso, slot) {
+  const m = busyMark(busy[iso], slot, busy[nextIso(iso)]);
+  return days && !days.includes(iso) && m !== "x" ? null : m;
+}
+/* インポートの予定から、印を「固定」（メニューで選んだのと同じ）で付ける（利用者の指定：手入力と同じ状態にする）。
+   replace（読み込んで置き換える）：候補日の全部の枠を、予定と重なれば ✕、△ の時間と重なれば △、ほかは ○ にする。
+   そうでないとき（予定を足す・1つ消す・手で足す・すべて消す・元に戻す）：予定から決まっていた印（前の予定での印と同じ印）と、
+   印の無い枠だけを新しい予定での印にする。手で別の印に変えた枠はそのまま。ただし、新しく予定と重なった枠は ✕ にする */
+function marksFromBusy(p, busy, days, tent, replace) {
+  const marks = replace ? {} : JSON.parse(JSON.stringify(p.marks || {})), fixed = replace ? {} : JSON.parse(JSON.stringify(p.fixed || {}));
+  for (const iso of S.data.event.days) for (const slot of ["d", "n"]) {
+    let m = markFrom(busy, days, iso, slot);
+    if (m !== "x" && busyMark((tent || {})[iso], slot, (tent || {})[nextIso(iso)]) === "x") m = "t";
+    const cur = (marks[iso] || {})[slot], old = p.busy_set ? markFrom(p.busy, p.busy_days, iso, slot) : null;
+    if (!replace && cur && cur !== old && m !== "x") continue;
+    const row = { ...(marks[iso] || {}) }, fx = { ...(fixed[iso] || {}) };
+    if (m) { row[slot] = m; fx[slot] = true; } else { delete row[slot]; delete fx[slot]; }
+    if (Object.keys(row).length) marks[iso] = row; else delete marks[iso];
+    if (Object.keys(fx).length) fixed[iso] = fx; else delete fixed[iso];
+  }
+  return { marks, fixed };
+}
+function shareImport(p, busy, tent, replace) {
   S.pending = null;
-  const t = applyTentative(p, busy, tent);
-  if (t.n) { p.marks = t.marks; p.fixed = t.fixed; S.unsaved = true; }   // 印も一緒に送る（saveNow はまだ保存していない変更をまとめて送る）
-  saveNow({ busy, busy_days: S.data.event.days.slice() });   // 読み込んだ予定は、今の候補日全部の分
+  const days = S.data.event.days.slice();   // 読み込んだ予定は、今の候補日全部の分
+  const t = marksFromBusy(p, busy, days, tent, replace);
+  p.marks = t.marks; p.fixed = t.fixed; S.unsaved = true;   // 印も一緒に送る（saveNow はまだ保存していない変更をまとめて送る）
+  saveNow({ busy, busy_days: days });
+}
+/* 共有中の予定を変えたとき（1つ消す・手で足す・すべて消す・元に戻す）：変わった枠の印も付け直して一緒に保存する */
+function saveBusy(p, busy) {
+  const days = keepBusyDays(p), t = marksFromBusy(p, busy, days, {}, false);
+  p.marks = t.marks; p.fixed = t.fixed; S.unsaved = true;
+  saveNow({ busy, busy_days: days });
 }
 
 /* ---------- 入力の書き出し（ほかの日程あわせの「インポート」で読める形） ---------- */
