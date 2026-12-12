@@ -63,6 +63,11 @@
     </section>
   </section>
 
+  <!-- 調整のページを読み込んでいる間の仮の形 -->
+  <section class="box skel" id="skel" hidden aria-busy="true" aria-label="読み込んでいます">
+    <div class="sk t"></div><div class="sk l"></div><div class="sk l2"></div><div class="g" id="skelGrid"></div>
+  </section>
+
   <!-- 調整のページ（/m/<id>） -->
   <section id="event" hidden>
     <section class="box" id="bestBox">
@@ -121,6 +126,11 @@
           <p class="note">変えると、インポートの人の自動の ○✕ は新しい時間帯で計算し直されます。</p></div>
         <div class="field"><span>候補日を足す</span>
           <p class="note" id="eNote">調整に追加したい日を選択してください。</p>
+          <div class="tone pickseg" id="ePick" role="radiogroup" aria-label="タップしたときの働き">
+            <button type="button" role="radio" data-pick="range" aria-checked="true">範囲で選ぶ</button>
+            <button type="button" role="radio" data-pick="day" aria-checked="false">1日ずつ選ぶ</button>
+          </div>
+          <p class="pick-hint" id="eHint" aria-live="polite"></p>
           <div id="eCal" class="picker"></div>
           <p class="pick-sum" id="eSum"></p>
         </div>
