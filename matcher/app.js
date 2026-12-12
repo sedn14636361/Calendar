@@ -35,6 +35,77 @@ function el(tag, attrs, ...kids) {
 
 function setStatus(text, err, id = "status") {
   const s = $(id); s.textContent = text || ""; s.classList.toggle("err", !!err);
+  if (text) appear(s);
+}
+/* 操作で画面に出てきたものを、ふわっと出す（--appear-*）。終わったら class を外す（transform が残ると、中の position: fixed がずれるため） */
+function appear(node) {
+  if (!node || !node.classList) return;
+  node.classList.remove("appear"); void node.offsetWidth; node.classList.add("appear");
+  const done = (e) => { if (e.target !== node) return; node.classList.remove("appear"); node.removeEventListener("animationend", done); node.removeEventListener("animationcancel", done); };
+  node.addEventListener("animationend", done); node.addEventListener("animationcancel", done);
+}
+/* 月を移ったとき：次の月なら右から、前の月なら左から滑らせて出す */
+function slideIn(node, dir) {
+  if (!node) return;
+  node.style.setProperty("--slide-dir", dir > 0 ? 1 : -1);
+  node.classList.remove("slide"); void node.offsetWidth; node.classList.add("slide");
+  node.addEventListener("animationend", (e) => { if (e.target === node) node.classList.remove("slide"); }, { once: true });
+}
+/* 雰囲気（明るめ・暗め）を変えたとき：ページ全体の色を、なめらかに入れ替える（使えるブラウザだけ） */
+function crossfade(fn) {
+  if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(fn); else fn();
+}
+/* 描き直しが終わってから出す（id か要素を渡す） */
+function appearSoon(...xs) { setTimeout(() => { for (const x of xs) appear(typeof x === "string" ? $(x) : x); }, 0); }
+/* 開いた details の中身をふわっと出す（「タイトル・概要・候補日を直す」・プライバシーなど） */
+if (typeof document !== "undefined") document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (d.tagName === "DETAILS" && d.open && d.closest(".wrap")) for (const c of d.children) if (c.tagName !== "SUMMARY") appear(c);
+}, true);
+
+/* ---------- 保存中の幕（値は MOTION と app.css の :root。prototype/motion-lab.html で調整できる） ----------
+   ・すぐ終わる通信でちらつかないよう、MOTION.delay（140ms）より早く終われば出さない
+   ・一度出したら MOTION.min（600ms）は出しておき、終わったら静かに消す（✓ などの印は出さない。利用者の指定）。失敗はボタンを揺らし、理由は各欄の知らせに出す
+   ・opt.box：覆う欄（"full" で画面ぜんぶ）。opt.btn：押したボタン（終わるまで押せなくし、失敗で揺らす）
+   ・opt.keep：成功したら幕を消さない（そのままページを移るとき） */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* 動きのうち、JS で決める値（CSS で決める値は app.css の :root。どちらも MOTION_PARAMS で調整できる） */
+const MOTION = { delay: 140, min: 600, slowAfter: 4000, popCap: 60, longPress: 350, dragSlop: 8 };
+function loaderEl() { return el("div", { class: "ld-week", "aria-hidden": "true" }, ...Array.from({ length: 7 }, (_, i) => el("i", { style: { "--i": i } }))); }
+async function withLoading(opt, task) {
+  const full = opt.box === "full", host = full ? document.body : opt.box;
+  let veil = host.querySelector(":scope > .veil");
+  if (!veil) { veil = el("div", { class: "veil" + (full ? " full" : ""), role: "status", "aria-live": "polite" }, el("div", { class: "veil-in" })); host.append(veil); }
+  const inner = veil.firstChild;
+  // 欄が縦に長くても、いま見えている部分の真ん中に出す
+  const place = () => {
+    if (full) { inner.style.top = "50%"; return; }
+    const r = host.getBoundingClientRect(), top = Math.max(r.top, 0), bot = Math.min(r.bottom, innerHeight);
+    inner.style.top = `${Math.max(48, Math.min(r.height - 48, (top + bot) / 2 - r.top))}px`;
+  };
+  let shownAt = 0, slow;
+  const timer = setTimeout(() => {
+    shownAt = performance.now(); place();
+    inner.replaceChildren(loaderEl(), el("div", { class: "veil-msg", text: opt.msg }), el("div", { class: "veil-sub", text: opt.sub || "" }));
+    veil.classList.add("show");
+    slow = setTimeout(() => { const s = inner.querySelector(".veil-sub"); if (s && !opt.sub) s.textContent = "少し時間がかかっています…"; }, opt.slowAfter ?? MOTION.slowAfter);
+  }, opt.delay ?? MOTION.delay);
+  if (opt.btn) opt.btn.disabled = true;
+  host.setAttribute("aria-busy", "true");
+  let result, error;
+  try { result = await task(); } catch (e) { error = e; }
+  clearTimeout(timer); clearTimeout(slow);
+  if (shownAt && !(opt.keep && !error)) {
+    const left = (opt.min ?? MOTION.min) - (performance.now() - shownAt); if (left > 0) await sleep(left);
+    veil.classList.remove("show");
+  }
+  host.removeAttribute("aria-busy");
+  if (opt.btn && !(opt.keep && !error)) {
+    opt.btn.disabled = false;
+    if (error) { opt.btn.classList.remove("shake"); void opt.btn.offsetWidth; opt.btn.classList.add("shake"); }
+  }
+  if (error) throw error;
+  return result;
 }
 
 async function api(path, body) {
@@ -73,7 +144,7 @@ function renderTone() {
   const box = $("toneBox"); box.hidden = false;
   for (const b of box.querySelectorAll("button")) {
     b.setAttribute("aria-checked", String(b.dataset.tone === viewerTone()));
-    b.onclick = () => { store.set("awasegoyomi:tone", b.dataset.tone); renderTone(); if (S.data) applyTheme(themeFor(S.data.event)); };
+    b.onclick = () => crossfade(() => { store.set("awasegoyomi:tone", b.dataset.tone); renderTone(); if (S.data) applyTheme(themeFor(S.data.event)); });
   }
 }
 function applyTheme(theme) {
@@ -96,7 +167,8 @@ function renderPalette(p) {
 function renderPicker(box, P, cellFn) {
   box.textContent = "";
   const ym = `${P.month.getFullYear()}-${pad(P.month.getMonth() + 1)}`;
-  const move = (n) => { P.month = new Date(P.month.getFullYear(), P.month.getMonth() + n, 1); P.redraw(); };
+  // 月を移ったら、表を移った向きから滑らせて出す（--slide-x）
+  const move = (n) => { P.month = new Date(P.month.getFullYear(), P.month.getMonth() + n, 1); P.redraw(); slideIn(box.querySelector(".month") || box.lastElementChild, n); };
   box.append(el("div", { class: "pnav" },
     el("button", { type: "button", class: "small", "aria-label": "前の月", text: "‹", onclick: () => move(-1) }),
     el("span", { class: "pm", text: `${P.month.getFullYear()}年${P.month.getMonth() + 1}月` }),
@@ -110,6 +182,109 @@ function dayRuns(days) {
   for (const k of days) { if (b && daysBetween(dateOf(b), dateOf(k)) === 1) b = k; else { if (a) out.push(a === b ? md(a) : `${md(a)}〜${md(b)}`); a = b = k; } }
   if (a) out.push(a === b ? md(a) : `${md(a)}〜${md(b)}`);
   return out.join("、");
+}
+
+/* 足した日が色づく順番：起点の日に近い日から順に（範囲なら、選び始めた日から終わりの日へ広がる） */
+/* 印のメニュー：押した枠から広がって開く（--menu-dur・--menu-scale・--menu-y・--menu-stagger で調整）。
+   ← → で選び、Enter で決める。Esc・外を押す・スクロールで閉じる。閉じたら押した枠にフォーカスを戻す */
+let MENU = null;
+function closeMarkMenu(focusBack = true) {
+  const mm = MENU; if (!mm) return;
+  MENU = null;
+  document.removeEventListener("pointerdown", mm.outside, true);
+  window.removeEventListener("scroll", mm.onScroll, true);
+  window.removeEventListener("resize", mm.onScroll);
+  mm.anchor.classList.remove("menu-open"); mm.anchor.removeAttribute("aria-expanded");
+  mm.node.classList.remove("open"); mm.node.classList.add("closing");
+  const dur = parseFloat(getComputedStyle(mm.node).transitionDuration) * 1000 || 0;
+  setTimeout(() => mm.node.remove(), dur + 30);
+  if (focusBack && mm.anchor.isConnected) mm.anchor.focus({ preventScroll: true });
+}
+function openMarkMenu(anchor, opts, current, onPick, kind = "row") {   // kind: row＝○△✕ を横に並べる、list＝プルダウンの選択肢を縦に並べる
+  const reopen = MENU && MENU.anchor.id === anchor.id;
+  closeMarkMenu(false);
+  if (reopen) return;                                   // 同じ枠をもう一度押したら閉じるだけ
+  const pick = (v) => { closeMarkMenu(true); onPick(v); };   // 先に枠へフォーカスを戻す（描き直しても id で同じ枠に戻る）
+  const items = opts.map(([v, t], i) => el("button", { type: "button", role: "option", class: (kind === "row" ? `mi mi-${v}` : "mi") + (v === current ? " cur" : ""),
+    "aria-selected": String(v === current), style: { "--i": Math.min(i, 8) }, onclick: () => pick(v) }, t));   // 遅れは 8 番目で止める（長い一覧でも待たせない）
+  const node = el("div", { class: "mkmenu" + (kind === "list" ? " list" : ""), role: "listbox", "aria-label": anchor.getAttribute("aria-label") }, ...items);
+  if (kind === "list") node.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
+  node.addEventListener("keydown", (e) => {
+    const k = items.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); closeMarkMenu(); }
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); items[(k + 1) % items.length].focus(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); items[(k - 1 + items.length) % items.length].focus(); }
+    else if (e.key === "Tab") closeMarkMenu();
+  });
+  document.body.append(node);
+  // 枠の下に出す。下に入らなければ上に。左右は画面の中に収める。広がる起点は枠の中心。
+  // スクロールしたら枠についていく（枠が画面から出たら閉じる）
+  const place = (first) => {
+    if (!anchor.isConnected) {                          // 描き直されたら、同じ id の新しい枠につけ直す
+      const a = document.getElementById(anchor.id);
+      if (!a) { closeMarkMenu(false); return; }
+      anchor = a; mm.anchor = a; a.classList.add("menu-open"); a.setAttribute("aria-expanded", "true");
+    }
+    const r = anchor.getBoundingClientRect(), gap = 4;
+    if (!first && (r.bottom < 0 || r.top > innerHeight)) { closeMarkMenu(false); return; }
+    // 長い一覧は、入る高さまでに縮めて中をスクロールさせる（下と上の広いほうに出す）
+    const roomB = innerHeight - r.bottom - gap - 8, roomA = r.top - gap - 8;
+    if (first) node.style.maxHeight = "";
+    const full = node.scrollHeight;
+    const below = full <= roomB || (full > roomA && roomB >= roomA);
+    if (kind === "list") node.style.maxHeight = `${Math.max(120, Math.min(full, below ? roomB : roomA, 360))}px`;
+    const w = node.offsetWidth, h = node.offsetHeight;
+    const left = Math.max(8, Math.min(innerWidth - w - 8, kind === "list" ? r.left : r.left + r.width / 2 - w / 2));
+    const top = below ? r.bottom + gap : r.top - gap - h;
+    Object.assign(node.style, { left: `${left}px`, top: `${top}px`, transformOrigin: `${r.left + r.width / 2 - left}px ${below ? "0" : "100%"}` });
+    node.classList.toggle("below", below); node.classList.toggle("above", !below);
+  };
+  const mm = { node, anchor };
+  place(true);
+  void node.offsetWidth; node.classList.add("open");
+  anchor.classList.add("menu-open"); anchor.setAttribute("aria-expanded", "true");
+  mm.outside = (e) => { if (!node.contains(e.target) && !mm.anchor.contains(e.target)) closeMarkMenu(false); };
+  mm.onScroll = () => place(false);
+  MENU = mm;
+  document.addEventListener("pointerdown", mm.outside, true);
+  window.addEventListener("scroll", mm.onScroll, true);
+  window.addEventListener("resize", mm.onScroll);
+  const cur = items.find((b) => b.classList.contains("cur")) || items[0];
+  if (kind === "list") node.scrollTop = Math.max(0, cur.offsetTop - node.clientHeight / 2 + cur.offsetHeight / 2);   // 選んでいる項目を真ん中に
+  cur.focus({ preventScroll: true });
+}
+/* プルダウン（select）を、印のメニューと同じ動きで開くメニューに置き換える。
+   select はそのまま残して隠し、値の出し入れ（value・change）はこれまでどおり select で行う。
+   ボタンには選んでいる項目の文字を出す。select の中身や値が変わったら、ボタンの文字もそろえる */
+let FSEL_N = 0;
+function fancySelect(sel) {
+  if (sel.dataset.fancy || sel.closest(".tune")) return;
+  sel.dataset.fancy = "1";
+  const text = el("span", { class: "fsel-t" });
+  const btn = el("button", { type: "button", class: "fsel", id: sel.id ? `${sel.id}-btn` : `fsel-${++FSEL_N}`, "aria-haspopup": "listbox",
+    "aria-label": sel.getAttribute("aria-label") || (sel.labels && sel.labels[0] ? sel.labels[0].querySelector("span")?.textContent || null : null) },
+  text, el("i", { class: "fsel-c", "aria-hidden": "true" }));
+  const sync = () => { const o = sel.options[sel.selectedIndex]; text.textContent = o ? o.text : ""; btn.disabled = sel.disabled; };
+  for (const k of ["value", "selectedIndex"]) {          // コードから値を入れたときも、ボタンの文字を変える
+    const d = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, k);
+    Object.defineProperty(sel, k, { configurable: true, get() { return d.get.call(this); }, set(v) { d.set.call(this, v); sync(); } });
+  }
+  new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, characterData: true });
+  sel.addEventListener("change", sync);
+  btn.addEventListener("click", () => openMarkMenu(btn, [...sel.options].map((o) => [o.value, o.text]), sel.value, (v) => {
+    if (v === sel.value) return;
+    sel.value = v; sel.dispatchEvent(new Event("input", { bubbles: true })); sel.dispatchEvent(new Event("change", { bubbles: true }));
+    const id = btn.id; setTimeout(() => { const b = $(id); if (b && document.activeElement === document.body) b.focus({ preventScroll: true }); }, 0);   // 描き直されても同じボタンに戻す
+  }, "list"));
+  sel.classList.add("fsel-native"); sel.tabIndex = -1; sel.setAttribute("aria-hidden", "true");
+  sel.after(btn); sync();
+}
+function enhanceSelects(root) { if (root) for (const s of root.querySelectorAll("select")) fancySelect(s); }
+function popOrder(days, from) {
+  if (!days.length) return null;
+  const base = days.includes(from) && days.length > 1 ? (from === days[0] ? days[days.length - 1] : from === days[days.length - 1] ? days[0] : from) : from;
+  const dist = days.map((d) => Math.abs(daysBetween(dateOf(base), dateOf(d)))), min = Math.min(...dist);
+  return new Map(days.map((d, i) => [d, Math.min(dist[i] - min, MOTION.popCap)]));   // 長い範囲でも、遅れは MOTION.popCap 日分まで
 }
 
 /* 範囲のタップ（/date の画面と同じ決まり）：開始日 → 終了日。決まったあとは、後ろをタップで伸ばし、前をタップで開始日を移し、
@@ -143,6 +318,7 @@ function initCreate() {
     return [...s].sort(); };
   const tap = (k) => {
     cStatus("");
+    const before = new Set(chosen());
     if (C.pick === "add") {
       if (C.skip.has(k)) { C.skip.delete(k); if (!inR(k)) C.add.add(k); }   // 候補にしないにしていた日：候補に戻す
       else if (inR(k)) { cStatus("範囲の中の日は、もう候補日に入っています"); return; }
@@ -153,7 +329,9 @@ function initCreate() {
       else if (C.add.has(k)) C.add.delete(k);                            // 範囲の外で1日ずつ選んだ日は、選んだのを取り消す
       else { cStatus("候補日ではありません。色の付いた日をタップしてください", true); return; }
     } else tapRange(C, k);
-    pruneSkip(); C.redraw();
+    pruneSkip();
+    C.pop = popOrder(chosen().filter((d) => !before.has(d)), k);
+    C.redraw();
   };
   const HINT = {
     range: () => (C.start === null ? "開始日をタップし、続けて終了日をタップしてください。月をまたぐときは ‹ › で月を移ってからタップします。"
@@ -169,19 +347,25 @@ function initCreate() {
       const pending = C.end === null && iso === C.start, on = incl(iso) || pending, added = C.add.has(iso) && !inR(iso) && !C.skip.has(iso);
       const past = iso < todayIso(), today = iso === todayIso();
       const st = C.skip.has(iso) ? " rm" : on ? " on" : "";   // 1日ずつ足した日も、範囲の中の候補日と同じ色（濃い色は範囲の両端だけ）
+      const pop = C.pop && C.pop.has(iso);
       return el("button", { type: "button", disabled: past, "aria-current": today ? "date" : null, class: "pday" + st + (iso === C.start || iso === C.end ? " edge" : "") + (today ? " today" : "")
-        + (C.hol[iso] || wd === 0 ? " sun" : wd === 6 ? " sat" : "") + (C.hol[iso] ? " hol" : ""), title: C.hol[iso] || "",
+        + (C.hol[iso] || wd === 0 ? " sun" : wd === 6 ? " sat" : "") + (C.hol[iso] ? " hol" : "") + (pop ? " pop" : ""), title: C.hol[iso] || "", style: pop ? { "--i": C.pop.get(iso) } : null,
         "aria-pressed": String(on), "aria-label": md(iso) + (C.hol[iso] ? " " + C.hol[iso] : "") + (C.skip.has(iso) ? "（候補にしない）" : added ? "（1日ずつ選んだ候補日）" : on ? "（候補日）" : ""),
         onclick: () => tap(iso) }, String(d));
     });
+    C.pop = null;
     const days = chosen();
     $("cSum").textContent = (days.length ? `候補 ${days.length}日：${dayRuns(days)}` : "日程が未選択")
       + (C.start !== null && C.end === null ? `\n範囲：${md(C.start)}〜（終了日をタップ。同じ日をもう一度で1日だけ）` : "");
+    const wasHidden = $("cReset").hidden;
     $("cReset").hidden = C.start === null && !C.add.size && !C.skip.size;
+    if (wasHidden && !$("cReset").hidden) appear($("cReset"));
   };
   for (const b of $("cPick").querySelectorAll("button")) b.addEventListener("click", () => {
     if (b.dataset.pick === "skip" && !chosen().length) { cStatus("先に範囲か、候補にする日を選んでください", true); return; }
+    const changed = C.pick !== b.dataset.pick;
     C.pick = b.dataset.pick; cStatus(""); C.redraw();
+    if (changed) appear($("cNote"));                   // 働きを切り替えたら、説明をふわっと出し直す
   });
   for (const b of $("cReset").querySelectorAll("button")) b.addEventListener("click", () => {
     const what = b.dataset.reset;
@@ -200,15 +384,18 @@ function initCreate() {
     if (C.start !== null && C.end === null) { cStatus("範囲の終了日をタップしてください（同じ日をもう一度タップすると1日だけ）", true); return; }
     if (!days.length) { cStatus("カレンダーで日程を選んでください", true); return; }
     if (days.length > 120) { cStatus("候補日が多すぎます（120日まで）", true); return; }
-    const btn = $("cGo"); btn.disabled = true; cStatus("配色を作っています…（30秒ほどかかることがあります）");
+    const sl = getSlots();
+    if (sl.d[0] >= sl.d[1] || sl.n[0] >= sl.n[1]) { cStatus("時間帯の終わりは、始まりより後にしてください", true); return; }
+    cStatus("");
     try {
-      const sl = getSlots();
-      if (sl.d[0] >= sl.d[1] || sl.n[0] >= sl.n[1]) { cStatus("時間帯の終わりは、始まりより後にしてください", true); btn.disabled = false; return; }
-      const d = await api("/m/api/create", { title: $("cTitle").value, description: $("cDesc").value, days, first: days[0], last: days[days.length - 1], slots: sl, tone: $("cTone").value });
+      // 成功したらそのまま新しいページへ移るので、幕は出したままにする（keep）
+      const d = await withLoading({ box: $("createForm"), btn: $("cGo"), msg: "配色を作っています…", sub: "30秒ほどかかることがあります", keep: true },
+        () => api("/m/api/create", { title: $("cTitle").value, description: $("cDesc").value, days, first: days[0], last: days[days.length - 1], slots: sl, tone: $("cTone").value }));
       saveKeys(d.id, { people: {}, admin: d.admin });
       location.href = `/m/${d.id}`;
-    } catch (e) { cStatus(e.message, true); btn.disabled = false; }
+    } catch (e) { cStatus(e.message, true); }
   });
+  if (DEBUG_SCREEN === "create-saving") holdLoading({ box: $("createForm"), btn: $("cGo"), msg: "配色を作っています…", sub: "30秒ほどかかることがあります" });
   const h = store.get("awasegoyomi:history", []);
   if (h.length) {
     $("history").hidden = false;
@@ -377,6 +564,7 @@ function slotPicker(box, slots, onChange) {
     rows[slot] = [a, b];
     box.append(el("div", { class: "slot-row" }, el("span", { class: "lbl", text: SLOT_TEXT[slot] }), a, el("span", { text: "〜" }), b));
   }
+  enhanceSelects(box);
   return () => ({ d: rows.d.map((x) => Number(x.value)), n: rows.n.map((x) => Number(x.value)) });
 }
 /* サーバーの busy_mark と同じ。夜が 24時を越えるとき（例：21〜27時）は、越えた分を翌日の 0時からの予定で調べる */
@@ -435,7 +623,8 @@ function initEvent() {
   $("saveImg").setAttribute("download", "awasegoyomi.png");
   $("removeEvent").addEventListener("click", onRemoveEvent);
   $("editForm").addEventListener("submit", onSaveEdit);
-  $("eCancel").addEventListener("click", () => { E.dirty = false; E.add.clear(); E.rm.clear(); renderEdit(); setStatus("", false, "eStatus"); });
+  $("eCancel").addEventListener("click", () => { E.dirty = false; E.add.clear(); E.rm.clear(); E.anchor = null; E.hint = null; renderEdit(); setStatus("", false, "eStatus"); });
+  initEditPicker();
   $("jumpMine").addEventListener("click", jumpToMine);
   initOut();
   $("mPrev").addEventListener("click", () => goMonth(-1));
@@ -443,9 +632,12 @@ function initEvent() {
   $("overview").addEventListener("scroll", queueMonthNav, { passive: true });
   window.addEventListener("resize", queueMonthNav);
   for (const id of ["eTitle", "eDesc"]) $(id).addEventListener("input", () => { E.dirty = true; });
+  const g = $("skelGrid"); for (let i = 0; i < 35; i++) g.append(el("div", { class: "sk", style: { "--i": i } }));
+  $("skel").hidden = false;
+  if (DEBUG_SCREEN === "loading") return;   // デバッグ：読み込み中の仮の形のまま止める
   load(true);
   // ほかの人の入力を30秒ごとに取り込む。入力欄を操作している間と、保存を待っている間は描き直さない
-  const idle = () => document.visibilityState === "visible" && !S.saving && !S.unsaved
+  const idle = () => document.visibilityState === "visible" && !S.saving && !S.unsaved && !MENU   // 印のメニューを開いている間も描き直さない
     && !(document.activeElement && document.activeElement.closest && document.activeElement.closest("#mine input, #mine textarea, #mine select, #editBox input, #editBox textarea"))
     && !E.dirty;
   setInterval(() => { if (idle()) load(false); }, 30000);
@@ -457,9 +649,9 @@ async function load(first) {
     const path = `/m/api/event/${encodeURIComponent(S.eid)}`;
     const d = S.keys.admin ? await api(`${path}/view`, { admin: S.keys.admin }) : await api(path);
     accept(d);
-    if (first) setStatus("");
+    if (first) { setStatus(""); applyDebugScreen(); }
   } catch (e) {
-    if (first) { setStatus(e.message, true); $("title").textContent = "日程あわせが見つかりません"; $("lead").textContent = ""; }
+    if (first) { $("skel").hidden = true; setStatus(e.message, true); $("title").textContent = "日程あわせが見つかりません"; $("lead").textContent = ""; }
   }
 }
 
@@ -482,7 +674,7 @@ function accept(d) {
   $("desc").textContent = ev.description || ""; $("desc").hidden = !ev.description;
   applyTheme(themeFor(ev)); renderTone(); renderPalette(ev.palette); remember(ev);
   $("jumpRow").hidden = Object.keys(S.keys.people).length > 0;   // このブラウザでまだ参加していない人にだけ出す
-  $("event").hidden = false;
+  if ($("event").hidden) { $("skel").hidden = true; $("event").hidden = false; $("event").classList.add("fade-in"); }
   renderBest(); renderOverview(); renderDay(); renderPeople(); renderMine(); renderEdit(); fitBest();
   if ($("outDlg").open) renderOut();                   // 開いている間にほかの人の入力が届いたら、出力も新しくする
 }
@@ -568,7 +760,7 @@ function initOut() {
   $("outOpen").addEventListener("click", () => { renderOut(); dlg.showModal(); });
   $("outClose").addEventListener("click", () => dlg.close());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });   // 枠の外（背景）を押したら閉じる
-  for (const b of $("outPick").querySelectorAll("button")) b.addEventListener("click", () => { OUT.mode = b.dataset.mode; renderOut(); });
+  for (const b of $("outPick").querySelectorAll("button")) b.addEventListener("click", () => { const changed = OUT.mode !== b.dataset.mode; OUT.mode = b.dataset.mode; renderOut(); if (changed) { appear($("outDesc")); appear($("outText")); } });
   $("outN").addEventListener("input", () => {
     const v = Math.round(Number($("outN").value));
     if (v >= 1) { OUT.n = Math.min(20, v); renderOut(); }
@@ -650,7 +842,7 @@ function goMonth(step) {
 let navQueued = false;
 const queueMonthNav = () => { if (navQueued) return; navQueued = true; requestAnimationFrame(() => { navQueued = false; if (S.data) updateMonthNav(); }); };
 function selectDay(iso) {
-  S.selectedDay = iso; renderOverview(); renderDay(); fitBest();
+  S.selectedDay = iso; renderOverview(); renderDay(); fitBest(); appear($("day"));
   // 月を横に並べているときは、選んだ日の月まで横に動かす（候補から別の月の日を選んだとき）
   const box = $("overview"), m = box.querySelector(`.month[data-ym="${iso.slice(0, 7)}"]`);
   if (m && box.scrollWidth > box.clientWidth) box.scrollLeft += m.getBoundingClientRect().left - box.getBoundingClientRect().left;
@@ -679,9 +871,103 @@ function renderDay() {
 }
 
 /* ---------- タイトル・概要・候補日を直す（誰でも。候補日を消すのは作った人だけ） ---------- */
-const E = { month: null, add: new Set(), rm: new Set(), dirty: false };
+const E = { month: null, add: new Set(), rm: new Set(), dirty: false, pick: "range", anchor: null, drag: null, pop: null, hint: null, suppressUntil: 0 };
+/* 候補日を足す選び方
+   ・「範囲で選ぶ」：1日目をタップ → 終わりの日をタップで、間の日をまとめて足す（同じ日をもう一度で1日だけ。Esc でやめる）
+   ・「1日ずつ選ぶ」：タップで1日ずつ足す・外す
+   ・どちらでも、なぞると範囲で選べる。マウスは押したまま、スマホは長押ししてから（そのままの なぞりはページのスクロール）
+   ・範囲の中に、まだ足していない日が1日でもあれば「足す」、全部足してあれば「外す」
+   ・すでに候補の日は範囲に入れても変えない（消すのは作った人が1日ずつタップ） */
+const E_HINT = {
+  range: "1日目と終わりの日をタップすると、間の日をまとめて足せます。なぞっても選べます（スマホは長押ししてから）。",
+  day: "足したい日をタップしてください。もう一度タップすると外れます。なぞると範囲でまとめて選べます（スマホは長押ししてから）。",
+};
+const eSelectable = (iso) => iso >= todayIso();
+function eRange(a, b) {
+  if (a > b) [a, b] = [b, a];
+  const cand = new Set(S.data.event.days), days = [];
+  for (let d = dateOf(a); isoOf(d) <= b; d = addDays(d, 1)) { const k = isoOf(d); if (eSelectable(k) && !cand.has(k)) days.push(k); }
+  return { days, remove: days.length > 0 && days.every((d) => E.add.has(d)) };
+}
+function eHint(text) { E.hint = text; $("eHint").textContent = text || E_HINT[E.pick]; }
+function eCommitRange(a, b) {
+  const { days, remove } = eRange(a, b);
+  if (!days.length) { eHint("その範囲の日は、もう全部候補日です"); return; }
+  for (const d of days) if (remove) E.add.delete(d); else E.add.add(d);
+  E.pop = remove ? null : popOrder(days, b);
+  E.dirty = true; setStatus("", false, "eStatus");
+  eHint(remove ? `${days.length}日を外しました` : `${days.length}日を足しました`);
+}
+function eTap(iso) {
+  E.hint = null;
+  if (S.data.event.days.includes(iso)) {
+    if (!(S.keys.admin && S.data.admin)) { setStatus("候補日を消せるのは、作った人だけです", true, "eStatus"); return; }
+    if (E.rm.has(iso)) E.rm.delete(iso); else E.rm.add(iso);
+    E.anchor = null;
+  } else if (E.pick === "day") {
+    if (E.add.has(iso)) E.add.delete(iso); else { E.add.add(iso); E.pop = popOrder([iso], iso); }
+  } else if (!E.anchor) {
+    E.anchor = iso; E.hint = `${md(iso)} から。終わりの日をタップしてください（同じ日をもう一度で1日だけ。Esc でやめる）`;
+    renderEdit(); return;
+  } else { const a = E.anchor; E.anchor = null; eCommitRange(a, iso); renderEdit(); return; }
+  E.dirty = true; setStatus("", false, "eStatus"); renderEdit();
+}
+/* 範囲を選んでいる途中の下書き（点線） */
+function ePreview(a, b) {
+  const { days, remove } = eRange(a, b), set = new Set(days);
+  for (const c of $("eCal").querySelectorAll(".pday[data-iso]")) {
+    const on = set.has(c.dataset.iso);
+    c.classList.toggle("pv", on); c.classList.toggle("pv-rm", on && remove);
+  }
+}
+function initEditPicker() {
+  const cal = $("eCal");
+  const cellAt = (x, y) => { const t = document.elementFromPoint(x, y); return t && t.closest ? t.closest("#eCal .pday[data-iso]") : null; };
+  const isCand = (iso) => S.data && S.data.event.days.includes(iso);
+  cal.addEventListener("pointerdown", (e) => {
+    const c = e.target.closest(".pday[data-iso]");
+    if (!c || c.disabled || isCand(c.dataset.iso) || (e.pointerType === "mouse" && e.button !== 0)) return;   // 候補日からは なぞり始めない
+    const d = E.drag = { from: c.dataset.iso, to: c.dataset.iso, id: e.pointerId, x: e.clientX, y: e.clientY, active: e.pointerType === "mouse", moved: false, touch: e.pointerType !== "mouse" };
+    if (d.touch) d.timer = setTimeout(() => {   // 長押し：ここから なぞれる
+      if (E.drag !== d) return;
+      d.active = true; E.anchor = null; ePreview(d.from, d.to);
+      if (navigator.vibrate) navigator.vibrate(10);
+      eHint("そのまま なぞってください");
+    }, MOTION.longPress);
+  });
+  cal.addEventListener("pointermove", (e) => {
+    const d = E.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.active) { if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > MOTION.dragSlop) { clearTimeout(d.timer); E.drag = null; } return; }   // 長押しの前に動いた：スクロール
+    const c = cellAt(e.clientX, e.clientY); if (!c || c.dataset.iso === d.to) return;
+    d.to = c.dataset.iso; d.moved = true; E.anchor = null;
+    ePreview(d.from, d.to);
+    const { days, remove } = eRange(d.from, d.to), [lo, hi] = d.from < d.to ? [d.from, d.to] : [d.to, d.from];
+    eHint(`${md(lo)}〜${md(hi)}：${days.length}日を${remove ? "外す" : "足す"}`);
+  });
+  const end = (e, cancel) => {
+    const d = E.drag; if (!d || e.pointerId !== d.id) return;
+    clearTimeout(d.timer); E.drag = null;
+    if (!d.active) return;
+    if (cancel) { E.hint = null; renderEdit(); return; }
+    if (d.moved || d.touch) { E.suppressUntil = performance.now() + 500; eCommitRange(d.from, d.to); renderEdit(); }   // マウスで動かさなければ、ふつうのクリック
+  };
+  document.addEventListener("pointerup", (e) => end(e, false));
+  document.addEventListener("pointercancel", (e) => end(e, true));
+  // 長押しのあとは、指を動かしてもページをスクロールしない
+  cal.addEventListener("touchmove", (e) => { if (E.drag && E.drag.active && e.cancelable) e.preventDefault(); }, { passive: false });
+  cal.addEventListener("contextmenu", (e) => { if (e.target.closest(".pday")) e.preventDefault(); });
+  // 1日目をタップしたあと、マウスを乗せた日までを下書きにする（PC）
+  cal.addEventListener("pointerover", (e) => {
+    if (!E.anchor || E.drag || e.pointerType !== "mouse") return;
+    const c = e.target.closest(".pday[data-iso]"); ePreview(E.anchor, c ? c.dataset.iso : E.anchor);
+  });
+  cal.addEventListener("pointerleave", () => { if (E.anchor && !E.drag) ePreview(E.anchor, E.anchor); });
+  for (const b of $("ePick").querySelectorAll("button")) b.addEventListener("click", () => { const changed = E.pick !== b.dataset.pick; E.pick = b.dataset.pick; E.anchor = null; E.hint = null; renderEdit(); if (changed) appear($("eHint")); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && E.anchor) { E.anchor = null; E.hint = null; renderEdit(); } });
+}
 function renderEdit() {
-  const ev = S.data.event, admin = !!S.keys.admin && S.data.admin;
+  const ev = S.data.event;
   if (!E.dirty) {
     $("eTitle").value = ev.title; $("eDesc").value = ev.description || "";
     E.getSlots = slotPicker($("eSlots"), S.data.slots, () => { E.dirty = true; });
@@ -689,36 +975,37 @@ function renderEdit() {
   }
   if (!E.month) { const f = dateOf(ev.first); E.month = new Date(f.getFullYear(), f.getMonth(), 1); }
   $("eNote").textContent = "調整に追加したい日を選択してください。";   // 文言は利用者の指定（作った人も同じ）
+  for (const b of $("ePick").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.pick === E.pick));
+  $("eHint").textContent = E.hint || E_HINT[E.pick];
   const cand = new Set(ev.days);
   E.redraw = renderEdit;
   renderPicker($("eCal"), E, (iso, d, wd) => {
-    const isCand = cand.has(iso), past = iso < todayIso();
+    const isCand = cand.has(iso), past = !eSelectable(iso);
     const st = E.rm.has(iso) ? " rm" : E.add.has(iso) ? " add" : isCand ? " on" : "";
-    const today = iso === todayIso();
-    return el("button", { type: "button", disabled: past && !isCand, "aria-current": today ? "date" : null, class: "pday" + st + pickDayClass(iso, wd) + (today ? " today" : ""), title: pickHolName(iso),
-      "aria-label": md(iso) + (isCand ? "（候補日）" : "") + (E.add.has(iso) ? "（足す）" : "") + (E.rm.has(iso) ? "（消す）" : ""),
-      onclick: () => {
-        if (isCand) {
-          if (!admin) { setStatus("候補日を消せるのは、作った人だけです", true, "eStatus"); return; }
-          if (E.rm.has(iso)) E.rm.delete(iso); else E.rm.add(iso);
-        } else if (E.add.has(iso)) E.add.delete(iso); else E.add.add(iso);
-        E.dirty = true; setStatus("", false, "eStatus"); renderEdit();
-      } }, String(d));
+    const today = iso === todayIso(), pop = !!E.pop && E.pop.has(iso) && E.add.has(iso);
+    return el("button", { type: "button", "data-iso": iso, disabled: past && !isCand, "aria-current": today ? "date" : null,
+      class: "pday" + st + pickDayClass(iso, wd) + (today ? " today" : "") + (E.anchor === iso ? " anchor" : "") + (pop ? " pop" : ""),
+      style: pop ? { "--i": E.pop.get(iso) } : null, title: pickHolName(iso),
+      "aria-label": md(iso) + (isCand ? "（候補日）" : "") + (E.add.has(iso) ? "（足す）" : "") + (E.rm.has(iso) ? "（消す）" : "") + (E.anchor === iso ? "（範囲の1日目）" : ""),
+      onclick: () => { if (performance.now() < E.suppressUntil) return; eTap(iso); } }, String(d));
   });
+  E.pop = null;
   const parts = [];
-  if (E.add.size) parts.push(`足す：${[...E.add].sort().map(md).join("・")}`);
-  if (E.rm.size) parts.push(`消す：${[...E.rm].sort().map(md).join("・")}（その日の入力も消えます）`);
+  if (E.add.size) parts.push(`足す ${E.add.size}日：${dayRuns([...E.add].sort())}`);
+  if (E.rm.size) parts.push(`消す ${E.rm.size}日：${dayRuns([...E.rm].sort())}（その日の入力も消えます）`);
   $("eSum").textContent = parts.join("\n");
 }
 async function onSaveEdit(ev) {
   ev.preventDefault();
   if (E.rm.size && !confirm(`${E.rm.size}日の候補日を消します。その日の全員の入力も見えなくなります。`)) return;
+  const sl = E.getSlots();
+  if (sl.d[0] >= sl.d[1] || sl.n[0] >= sl.n[1]) { setStatus("時間帯の終わりは、始まりより後にしてください", true, "eStatus"); return; }
+  setStatus("", false, "eStatus");
   try {
-    const sl = E.getSlots();
-    if (sl.d[0] >= sl.d[1] || sl.n[0] >= sl.n[1]) { setStatus("時間帯の終わりは、始まりより後にしてください", true, "eStatus"); return; }
-    const d = await api(`/m/api/event/${S.eid}/edit`, { title: $("eTitle").value, description: $("eDesc").value, slots: sl, tone: $("eTone").value,
-      add_days: [...E.add], remove_days: [...E.rm], admin: S.keys.admin });
-    E.dirty = false; E.add.clear(); E.rm.clear();
+    const d = await withLoading({ box: $("editBox"), btn: $("eSave"), msg: "保存しています…" },
+      () => api(`/m/api/event/${S.eid}/edit`, { title: $("eTitle").value, description: $("eDesc").value, slots: sl, tone: $("eTone").value,
+        add_days: [...E.add], remove_days: [...E.rm], admin: S.keys.admin }));
+    E.dirty = false; E.add.clear(); E.rm.clear(); E.anchor = null; E.hint = null;
     accept(d); setStatus("保存しました", false, "eStatus");
   } catch (e) { setStatus(e.message, true, "eStatus"); }
 }
@@ -743,12 +1030,19 @@ function renderPeople() {
 /* 結果は押したボタンの近く（参加者の一覧の下か、入力の欄）に出す */
 async function onDeletePerson(p, where) {
   if (!confirm(`「${p.name}」の入力を削除します。元に戻せません。`)) return;
-  try { accept(await api(`/m/api/event/${S.eid}/delete`, { pid: p.id, key: S.keys.people[p.id] || null, admin: S.keys.admin })); setStatus(`「${p.name}」の入力を削除しました`, false, where); }
+  try {
+    const d = await withLoading({ box: $(where).closest(".box"), msg: "削除しています…" },
+      () => api(`/m/api/event/${S.eid}/delete`, { pid: p.id, key: S.keys.people[p.id] || null, admin: S.keys.admin }));
+    accept(d); setStatus(`「${p.name}」の入力を削除しました`, false, where);
+  }
   catch (e) { setStatus(e.message, true, where); }
 }
 async function onRemoveEvent() {
   if (!confirm("この日程あわせを、全員の入力ごと削除します。元に戻せません。")) return;
-  try { await api(`/m/api/event/${S.eid}/remove`, { admin: S.keys.admin }); store.set(keyName(S.eid), { people: {}, admin: null }); location.href = "/m"; }
+  try {
+    await withLoading({ box: "full", btn: $("removeEvent"), msg: "削除しています…", keep: true }, () => api(`/m/api/event/${S.eid}/remove`, { admin: S.keys.admin }));
+    store.set(keyName(S.eid), { people: {}, admin: null }); location.href = "/m";
+  }
   catch (e) { setStatus(e.message, true, "pStatus"); }
 }
 
@@ -757,11 +1051,12 @@ async function onJoin(ev) {
   ev.preventDefault();
   const mode = document.querySelector('input[name="jMode"]:checked').value;
   try {
-    const d = await api(`/m/api/event/${S.eid}/join`, { name: $("jName").value, mode, admin: S.keys.admin });
+    const d = await withLoading({ box: $("mine"), btn: $("joinForm").querySelector("button.primary"), msg: "参加しています…" },
+      () => api(`/m/api/event/${S.eid}/join`, { name: $("jName").value, mode, admin: S.keys.admin }));
     S.keys.people[d.joined] = d.key; saveKeys(S.eid, S.keys);
     S.current = d.joined; S.joining = false; $("jName").value = "";
     document.querySelector('input[name="jMode"][value="rough"]').checked = true;   // 次に参加する人は入力から
-    accept(d); setStatus(mode === "rough" ? "参加しました。日の「昼」「夜」のメニューから ○△✕ を選び、「保存する」を押してください" : "参加しました。予定を読み込んでください", false, "mStatus");
+    accept(d); appearSoon("editor"); setStatus(mode === "rough" ? "参加しました。日の枠を押して ○△✕ を選び、「保存する」を押してください" : "参加しました。予定を読み込んでください", false, "mStatus");
   } catch (e) { setStatus(e.message, true, "mStatus"); }
 }
 
@@ -770,6 +1065,7 @@ async function jumpToMine() {
   if ($("joinForm").hidden && !(await pickPerson(null))) return;
   $("mine").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   $("jName").focus({ preventScroll: true });
+  appear($("joinForm"));
 }
 
 /* 「あなたの入力」の欄で編集する人を選ぶ。誰でも、どの参加者でも選べる（ブラウザの記録を消しても直せるように） */
@@ -778,8 +1074,13 @@ async function pickPerson(pid, scroll) {
   if (pid !== S.current) { S.undo = null; S.roughTab = "input"; setStatus("", false, "mStatus"); }
   S.current = pid; S.joining = !pid;
   renderMine(); renderPeople();
+  appear(S.joining ? $("joinForm") : $("editor"));
   if (scroll) $("mine").scrollIntoView({ behavior: "smooth", block: "start" });
   return true;
+}
+function appearAfterSeg() {   // 「カレンダー」「インポート」を切り替えたとき：切り替えの下の中身をふわっと出す
+  const seg = $("editor").querySelector(".seg.two"); if (!seg) return;
+  for (let n = seg.nextElementSibling; n; n = n.nextElementSibling) appear(n);
 }
 function renderMine() {
   const box = $("myTabs"); box.textContent = "";
@@ -796,6 +1097,7 @@ function renderMine() {
 }
 
 function renderEditor() {
+  if (MENU) queueMicrotask(() => MENU && MENU.onScroll());   // 開いている印のメニューを、描き直した枠につけ直す
   const p = me(), box = $("editor"); if (!p) return;
   const focusId = document.activeElement && document.activeElement.id;
   box.textContent = "";
@@ -810,7 +1112,7 @@ function renderEditor() {
   const seg = el("div", { class: "seg two", role: "radiogroup", "aria-label": "入力のしかた" });
   for (const [mode, label, sub] of [["rough", "カレンダー", "自分で ○△✕"], ["detail", "インポート", "読み込んで ○✕"]]) {
     seg.append(el("button", { type: "button", role: "radio", "aria-checked": String(p.mode === mode), class: "seg-btn" + (p.mode === mode ? " on" : ""),
-      onclick: () => { if (p.mode !== mode) { p.mode = mode; S.unsaved = true; renderEditor(); } } }, el("span", { text: label }), el("small", { text: sub })));
+      onclick: () => { if (p.mode !== mode) { p.mode = mode; S.unsaved = true; renderEditor(); appearAfterSeg(); } } }, el("span", { text: label }), el("small", { text: sub })));
   }
   box.append(seg);
   if (p.mode === "detail") box.append(detailPanel(p));
@@ -832,20 +1134,32 @@ function renderEditor() {
   // まとめて選択は「日付の集まり」を選ぶ。曜日のボタンは、その曜日の日をまとめて選ぶ・外す近道。
   // 曜日のボタンは祝日を除く（利用者の指定 a）。「平日」は祝日も含めた月〜金（利用者の指定）。「土日」は土日の祝日も含み、「土日祝」は土日と祝日
   const wdOn = (i) => { const ds = datesOfWeekday(i); return ds.length > 0 && ds.every((x) => S.bulkDates.has(x)); };
-  const wdBtns = WD.map((w, i) => el("button", { type: "button", class: "tg wdt" + (wdOn(i) ? " on" : "") + (i === 0 ? " sun" : i === 6 ? " sat" : ""),
-    "aria-pressed": String(wdOn(i)), onclick: () => { toggleWeekday(i); renderEditor(); } }, w));
+  /* まとめて選択の動き：前に描いたときと比べて、いま選ばれたボタン（popon）・選ばれた枠と日（pickin・selin）・外れた枠と日（pickout・selout）にだけ付ける。
+     最初に描くときと、人を切り替えたときは動かさない */
+  const prevSel = S.selSnap && S.selSnap.who === S.current ? S.selSnap : null;
+  const nowSel = { who: S.current, on: new Set(), picked: new Set(), days: new Set() };
+  let selJ = 0;
+  // 選んだボタンは淡い色から濃い色へ（popon）、外したボタンは濃い色から元の色へ（popoff）。描き直しても色が途切れないようにする（利用者の指定）
+  const onCls = (key, on) => {
+    if (on) { nowSel.on.add(key); return " on" + (prevSel && !prevSel.on.has(key) ? " popon" : ""); }
+    return prevSel && prevSel.on.has(key) ? " popoff" : "";
+  };
+  const wdBtns = WD.map((w, i) => el("button", { type: "button", class: "tg wdt" + onCls(`wd${i}`, wdOn(i)) + (i === 0 ? " sun" : i === 6 ? " sat" : ""),
+    "aria-pressed": String(wdOn(i)), onclick: () => { toggleWeekday(i); renderEditor(); } }, el("span", { text: w })));
   // 全部・平日・土日・土日祝：押すと、その日だけが選ばれた状態にする。すでにその日だけが選ばれているときにもう一度押すと、外す
   const same = (list) => list.length === S.bulkDates.size && list.every((x) => S.bulkDates.has(x));
-  const preset = (label, list) => el("button", { type: "button", class: "small" + (list.length && same(list) ? " on" : ""), text: label,
+  const preset = (label, list) => el("button", { type: "button", class: "small" + onCls(`pre-${label}`, !!(list.length && same(list))),
     "aria-pressed": label === "解除" ? null : String(!!(list.length && same(list))),
     onclick: () => {
       S.bulkDates = list.length && !same(list) ? new Set(list) : new Set();
       S.tapDates = new Set();
       renderEditor();
-    } });
+    } }, el("span", { text: label }));
   const evDays = S.data.event.days, wdOf = (x) => dateOf(x).getDay();
-  const slotBtns = ["d", "n"].map((slot) => el("button", { type: "button", class: "tg" + (S.bulkSlots.has(slot) ? " on" : ""),
-    "aria-pressed": String(S.bulkSlots.has(slot)), onclick: () => { toggleSet(S.bulkSlots, slot); renderEditor(); } }, slotLabel(slot)));
+  // 時間帯のボタンは、スマホでは時刻を省いて「昼」「夜」だけにする（読み上げには時刻も伝える）
+  const slotBtns = ["d", "n"].map((slot) => el("button", { type: "button", class: "tg" + onCls(`slot-${slot}`, S.bulkSlots.has(slot)),
+    "aria-pressed": String(S.bulkSlots.has(slot)), "aria-label": slotLabel(slot), onclick: () => { toggleSet(S.bulkSlots, slot); renderEditor(); } },
+    el("span", {}, SLOT_TEXT[slot], el("span", { class: "hrs", "aria-hidden": "true", text: `（${slotHours(slot)}）` }))));
   const { targets } = bulkTargets();
   const bulk = el("div", { class: "bulk" },
     el("p", { class: "cap", text: "まとめて選択" }),
@@ -854,47 +1168,52 @@ function renderEditor() {
         preset("平日", evDays.filter((x) => wdOf(x) >= 1 && wdOf(x) <= 5)),
         preset("土日", evDays.filter((x) => wdOf(x) === 0 || wdOf(x) === 6)),
         preset("土日祝", evDays.filter((x) => wdOf(x) === 0 || wdOf(x) === 6 || isHol(x))),
-        preset("解除", []))),
-    el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "日付" }),
-      // オン・オフは色だけで見せる（利用者の指定）。読み上げには aria-pressed で伝える
-      el("button", { type: "button", class: "tg pickmode" + (S.pickMode ? " on" : ""), "aria-pressed": String(S.pickMode),
-        onclick: () => setPickMode(!S.pickMode) }, "複数選択モード"),
-      el("button", { type: "button", class: "small clearsel", disabled: !S.bulkDates.size, text: "選択解除",
-        onclick: () => { S.bulkDates = new Set(); S.tapDates = new Set(); renderEditor(); } }),
-      el("span", { class: "note", text: S.bulkDates.size ? `${S.bulkDates.size}日を選んでいます` : "" })),
+        preset("解除", []))));
+  // 曜日と日付の行は横長の1行にまとめる（利用者の指定）。「日付」の行の「選択解除」は「解除」と同じ働きなので、「解除」1つにした。選んだ日数は出さない（利用者の指定）
+  // 複数選択モード・時間帯（昼・夜）・○△✕ は、カレンダーを見ている間ずっと画面の上に貼り付けて出す（PC・スマホとも。利用者の指定）
+  const bulkBar = el("div", { class: "bulk bulkbar", role: "group", "aria-label": "まとめて選択：複数選択モード・時間帯・付ける印" },
+    // オン・オフは色だけで見せる（利用者の指定）。読み上げには aria-pressed で伝える
+    el("div", { class: "bulk-row" }, el("button", { type: "button", class: "tg pickmode" + onCls("pickmode", S.pickMode), "aria-pressed": String(S.pickMode), "aria-label": "複数選択モード",
+      onclick: () => setPickMode(!S.pickMode) }, el("span", {}, "複数選択", el("span", { class: "hrs", text: "モード" })))),
     el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "時間帯" }), el("div", { class: "tgs" }, ...slotBtns)),
     el("div", { class: "bulk-row" }, el("span", { class: "lbl", text: "選んだ枠に" }),
       el("div", { class: "tgs" }, ...[["o", "○"], ["t", "△"], ["x", "✕"], ["clear", clearName]].map(([k, label]) =>
-        el("button", { type: "button", class: `apply pen-${k}`, disabled: !targets.length, onclick: () => paintBulk(k) }, label)))));
+        el("button", { type: "button", class: `apply pen-${k}`, disabled: !targets.length, onclick: () => paintBulk(k) }, el("span", { text: label }))))));
   if (tab === "input") area.append(el("p", { class: "note", text: p.mode === "detail"
-    ? "予定から ○✕ が自動で付きます。分からない枠はメニューで △ に。メニューで選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。"
-    : "「昼」「夜」のメニューで ○△✕ を選びます。メニューで選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。" }));
-  if (tab === "input") area.append(bulk);
+    ? "マスの上が昼、下が夜。予定から ○✕ が自動で付きます。分からない枠は押して △ に。押して選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。"
+    : "マスの上が昼、下が夜。枠を押して ○△✕ を選びます。押して選んだ枠（太字）は固定され、複数選択モードでだけ上書きできます。" }));
+  if (tab === "input") area.append(bulk, bulkBar);
 
   // 自分のカレンダー
   const days = new Set(S.data.event.days);
   const cal = el("div", { class: "months mine" + (S.pickMode ? " picking" : "") });
   for (const ym of monthsOf(S.data.event.days)) cal.append(monthGrid(ym, (iso, d, wd) => {
     if (!days.has(iso)) return el("div", { class: "cell out" }, el("span", { class: "dn", text: d }));
-    // 枠ごとのプルダウンメニュー（利用者の指定）。インポートでは「自動」（予定から決まった ○✕）も選べる
+    // 枠ごとのメニュー（利用者の指定）。開くときは枠から広がる動き（--menu-*）
     const halves = ["d", "n"].map((slot) => {
       const manual = (p.marks[iso] || {})[slot], auto = autoMark(p, iso, slot), m = manual || auto;
       const fixed = isFixed(p, iso, slot);
       const picked = S.bulkSlots.has(slot) && S.bulkDates.has(iso) && !protectedSlot(p, iso, slot);   // まとめて選択で変わる枠
       const autoText = p.mode === "detail" ? (auto ? `自動${MARK_TEXT[auto]}` : "自動") : "−";
-      // メニュー：固定していない枠は、今の状態（自動・まとめて付けた印・未入力）を先頭に出す。○△✕ を選ぶと固定になる
-      const opts = [];
-      if (!fixed) opts.push(["", manual ? `${MARK_TEXT[manual]}（まとめて）` : autoText]);
-      opts.push(["o", "○"], ["t", "△"], ["x", "✕"]);
-      if (manual) opts.push(["clear", p.mode === "detail" ? `${autoText}に戻す` : "−（消す）"]);
-      const sel = el("select", { class: `mark m-${m || "none"}`, "aria-label": `${md(iso)} ${SLOT_TEXT[slot]}`,
-        onchange: (e) => setMark(iso, slot, e.target.value) },
-      ...opts.map(([v, t]) => el("option", { value: v, selected: fixed ? v === manual : v === "", text: t })));
-      // 見た目は印だけを出し、メニューは透明にして枠いっぱいに重ねる（狭い枠でも選んだ印が読めるように）
-      // fixed（太字・枠）＝プルダウンで手で選んだ枠、auto（細字）＝予定から自動
-      return el("label", { class: `paint m-${m || "none"}` + (fixed ? " fixed" : manual ? "" : m ? " auto" : "") + (picked ? " picked" : ""),
-        title: fixed ? "固定の枠（曜日などのまとめて選択では変わりません。複数選択モードで選ぶと上書きできます）" : "" },
-        el("small", { text: SLOT_TEXT[slot] }), el("b", { "aria-hidden": "true", text: m ? MARK_TEXT[m] : "−" }), sel);
+      // 枠を押すと、○△✕ を横に並べた小さなメニューが枠から開く（ブラウザのメニューは開くときの動きを変えられないので、自前のメニューにした）。
+      // 選んだ ○△✕ は「固定」になる。手で付けた印がある枠には「消す」（インポートでは「自動に戻す」）も出す
+      const opts = [["o", "○"], ["t", "△"], ["x", "✕"]];
+      if (manual) opts.push(["clear", p.mode === "detail" ? "自動に戻す" : "消す"]);
+      const now = m ? (fixed ? "固定" : manual ? "まとめて" : "自動") + MARK_TEXT[m] : "未入力";
+      // fixed（太字）＝メニューで手で選んだ枠、auto（細字）＝予定から自動
+      const mk = S.marked ? S.marked.get(`${iso}-${slot}`) : undefined;   // いま ○△✕ を付けた枠
+      const pkey = `${iso}-${slot}`;
+      if (picked) nowSel.picked.add(pkey);
+      const pmove = !prevSel ? "" : picked && !prevSel.picked.has(pkey) ? " pickin" : !picked && prevSel.picked.has(pkey) ? " pickout" : "";
+      const st = {};
+      if (mk !== undefined) st["--i"] = Math.min(mk, 40);
+      if (pmove) st["--j"] = Math.min(selJ++, 60);
+      return el("button", { type: "button", id: `pt-${iso}-${slot}`, class: `paint m-${m || "none"}` + (fixed ? " fixed" : manual ? "" : m ? " auto" : "") + (picked ? " picked" : "") + (mk !== undefined && m ? " marked" : "") + pmove,
+        style: Object.keys(st).length ? st : null,
+        "aria-haspopup": "listbox", "aria-label": `${md(iso)} ${SLOT_TEXT[slot]}：${now}`,
+        title: fixed ? "固定の枠（曜日などのまとめて選択では変わりません。複数選択モードで選ぶと上書きできます）" : "",
+        onclick: (e) => openMarkMenu(e.currentTarget, opts, fixed ? manual : null, (v) => setMark(iso, slot, v)) },
+        el("small", { text: SLOT_TEXT[slot] }), el("b", { "aria-hidden": "true", text: m ? MARK_TEXT[m] : "−" }));
     });
     // 複数選択モードの間は、日の上に透明なボタンをかぶせて、タップでその日を選ぶ・外す（メニューは開かない）。
     // マウスのドラッグ・指のスワイプで続けて選べる。かぶせたボタンの上ではページは動かない（それ以外の場所のスワイプで上下に動く）
@@ -903,10 +1222,13 @@ function renderEditor() {
       onpointerdown: (e) => startDrag(e, iso),
       // マウス・指は押した時点で選ぶ（startDrag）。クリックで切り替えるのは、キーボード（Enter・スペース。detail が 0）のときだけ
       onclick: (e) => { if (e.detail !== 0) return; tapPick(iso, !chosen); renderEditor(); } }) : null;
-    return el("div", { class: "cell in" + dayClass(iso, wd) + (chosen ? " daysel" : ""), title: holName(iso) },
+    if (chosen) nowSel.days.add(iso);
+    const dmove = !prevSel ? "" : chosen && !prevSel.days.has(iso) ? " selin" : !chosen && prevSel.days.has(iso) ? " selout" : "";
+    return el("div", { class: "cell in" + dayClass(iso, wd) + (chosen ? " daysel" : "") + dmove, title: holName(iso),
+      style: dmove ? { "--j": Math.min(selJ++, 60) } : null },
       el("span", { class: "dn", text: d }), ...halves, pick);
-  }, (w, i) => el("button", { type: "button", class: "wd" + (i === 0 ? " sun" : i === 6 ? " sat" : "") + (datesOfWeekday(i).length && datesOfWeekday(i).every((x) => S.bulkDates.has(x)) ? " on" : ""),
-    "aria-pressed": String(datesOfWeekday(i).length > 0 && datesOfWeekday(i).every((x) => S.bulkDates.has(x))), title: "押すと、この曜日の日（祝日を除く）をまとめて選ぶ・外す", onclick: () => { toggleWeekday(i); renderEditor(); } }, w)));
+  }, (w, i) => el("button", { type: "button", class: "wd" + (i === 0 ? " sun" : i === 6 ? " sat" : "") + onCls(`hwd${i}`, !!(datesOfWeekday(i).length && datesOfWeekday(i).every((x) => S.bulkDates.has(x)))),
+    "aria-pressed": String(datesOfWeekday(i).length > 0 && datesOfWeekday(i).every((x) => S.bulkDates.has(x))), title: "押すと、この曜日の日（祝日を除く）をまとめて選ぶ・外す", onclick: () => { toggleWeekday(i); renderEditor(); } }, el("span", { text: w }))));
   if (tab === "input") area.append(cal);
   // 複数選択モードの間は、画面の右下にいつでも終えられるボタンを出す（利用者の指定）
   if (S.pickMode && tab === "input") box.append(el("button", { type: "button", class: "pickfloat", "aria-label": "複数選択モードを終える",
@@ -916,10 +1238,13 @@ function renderEditor() {
   // 保存のバー：変更は「保存する」を押すまで反映しない（利用者の指定）
   box.append(el("div", { class: "savebar" + (S.unsaved ? " unsaved" : "") },
     el("p", { class: "status", id: "saveState", role: "status", text: S.saving ? "保存しています…" : S.unsaved ? "保存していない変更があります" : (S.savedOnce ? "保存しました" : "") }),
-    el("button", { type: "button", id: "saveBtn", class: "primary", disabled: !S.unsaved || S.saving, onclick: () => saveNow({}) }, "保存する")));
+    el("button", { type: "button", id: "saveBtn", class: "primary" + (S.saving ? " busy" : ""), "aria-busy": S.saving ? "true" : null, disabled: !S.unsaved || S.saving, onclick: () => saveNow({}) }, "保存する")));
   box.append(el("div", { class: "row foot-row" },
-    el("button", { type: "button", class: "small", text: "新しく参加する", onclick: async () => { if (await settleUnsaved()) { S.joining = true; renderMine(); } } }),
+    el("button", { type: "button", class: "small", text: "新しく参加する", onclick: async () => { if (await settleUnsaved()) { S.joining = true; renderMine(); appear($("joinForm")); } } }),
     el("button", { type: "button", class: "small danger", text: "この入力を削除", onclick: () => onDeletePerson(p, "mStatus") })));
+  S.marked = null;                                     // 印の動きは、付けた直後の1回だけ
+  S.selSnap = nowSel;                                  // 次に描くときに、選ばれ方が変わったところだけを動かすため
+  enhanceSelects($("mine"));                           // 「編集する人」などのプルダウンを、動きのあるメニューにする（フォーカスを戻す前に）
   if (focusId && $(focusId)) $(focusId).focus();
   // 右下の「複数選択モード ✕」を、下に貼り付く保存のバーの上に置くため、バーの高さを測っておく
   const sb = box.querySelector(".savebar");
@@ -929,7 +1254,7 @@ function renderEditor() {
 function setMark(iso, slot, mark) {          // 枠のメニューで選んだ印。○△✕ は「固定」（まとめて選択で変えない）、"clear" は印と固定を外す
   const p = me(); if (!p || !mark) return;
   const row = { ...(p.marks[iso] || {}) }, fx = { ...((p.fixed || {})[iso] || {}) };
-  if (mark === "clear") { delete row[slot]; delete fx[slot]; } else { row[slot] = mark; fx[slot] = true; }
+  if (mark === "clear") { delete row[slot]; delete fx[slot]; } else { row[slot] = mark; fx[slot] = true; S.marked = new Map([[`${iso}-${slot}`, 0]]); }
   if (Object.keys(row).length) p.marks[iso] = row; else delete p.marks[iso];
   p.fixed = p.fixed || {};
   if (Object.keys(fx).length) p.fixed[iso] = fx; else delete p.fixed[iso];
@@ -958,7 +1283,7 @@ function toggleWeekday(i) {
 }
 function setPickMode(on) { S.pickMode = on; renderEditor(); }
 /* 入力のタブ（入力する・出力する）。出力に切り替えるときは、複数選択モードを終える（右下の「終える」ボタンが残らないように） */
-function setRoughTab(id) { if (id === "export") S.pickMode = false; S.roughTab = id; renderEditor(); }
+function setRoughTab(id) { if (id === "export") S.pickMode = false; const changed = S.roughTab !== id; S.roughTab = id; renderEditor(); if (changed) appearSoon("roughPanel"); }
 /* 複数選択モードで選んだ日（S.tapDates）。ここに ○△✕ をまとめて付けると、手で選んだ枠と同じ「固定」になる（利用者の指定） */
 function tapPick(iso, on) {
   if (on) { S.bulkDates.add(iso); S.tapDates.add(iso); } else { S.bulkDates.delete(iso); S.tapDates.delete(iso); }
@@ -974,7 +1299,14 @@ function startDrag(e, iso) {
     if (!x || seen.has(x)) return;
     seen.add(x); tapPick(x, on);
     const b = document.querySelector(`.daypick[data-iso="${x}"]`);
-    if (b) { b.setAttribute("aria-pressed", String(on)); b.closest(".cell").classList.toggle("daysel", on); }
+    if (b) {
+      b.setAttribute("aria-pressed", String(on));
+      // なぞっている間も、日の枠線をふわっと出す・消す。描いたことにしておき、離したときの描き直しで二度動かさない
+      const c = b.closest(".cell");
+      c.classList.remove("selin", "selout"); c.style.removeProperty("--j"); void c.offsetWidth;
+      c.classList.toggle("daysel", on); c.classList.add(on ? "selin" : "selout");
+      if (S.selSnap) { if (on) S.selSnap.days.add(x); else S.selSnap.days.delete(x); }
+    }
   };
   mark(iso);
   const move = (ev) => { const t = document.elementFromPoint(ev.clientX, ev.clientY); mark(t && t.closest && t.closest(".daypick") && t.closest(".daypick").dataset.iso); };
@@ -1000,7 +1332,9 @@ function bulkTargets() {
 function paintBulk(mark) {
   const p = me(); if (!p) return;
   p.fixed = p.fixed || {};
+  S.marked = mark === "clear" ? null : new Map();      // 付けた枠の印を、順に少しずつずらして出す（--mark-stagger）
   for (const [iso, slot] of bulkTargets().targets) {
+    if (S.marked) S.marked.set(`${iso}-${slot}`, S.marked.size);
     const row = { ...(p.marks[iso] || {}) };
     if (mark === "clear") delete row[slot]; else row[slot] = mark;
     if (Object.keys(row).length) p.marks[iso] = row; else delete p.marks[iso];
@@ -1034,7 +1368,7 @@ async function saveNow(extra) {
   if (!Object.keys(changes).length) return true;
   S.saving = true;
   const st = $("saveState"); if (st) st.textContent = "保存しています…";
-  const b = $("saveBtn"); if (b) b.disabled = true;
+  const b = $("saveBtn"); if (b) { b.disabled = true; b.classList.add("busy"); }
   try {
     const d = await api(`/m/api/event/${S.eid}/save`, { pid: p.id, key: S.keys.people[p.id], admin: S.keys.admin, changes });
     // 予定を1つ消したときだけ「元に戻す」を出す。ほかの予定の変更をしたら、戻す先が古くなるので消す
@@ -1047,7 +1381,7 @@ async function saveNow(extra) {
     // 理由は、画面の下に留まる保存のバーに出す（ページの上の知らせはスマホでは見えないため）
     const st2 = $("saveState");
     if (st2) { st2.textContent = `保存できませんでした（${e.message}）。` + (Object.keys(extra).length ? "もう一度押してください" : "もう一度「保存する」を押してください"); st2.classList.add("err"); }
-    const b2 = $("saveBtn"); if (b2) b2.disabled = false;
+    const b2 = $("saveBtn"); if (b2) { b2.disabled = false; b2.classList.remove("busy", "shake"); void b2.offsetWidth; b2.classList.add("shake"); }
     return false;
   }
 }
@@ -1069,7 +1403,7 @@ function detailPanel(p) {
     el("div", { class: "row" }, el("label", { class: "btn", for: "dFile" }, "ファイルを選ぶ（.ics/.csv/.json/.txt）"), file),
     paste,
     el("div", { class: "row" }, el("button", { type: "button", text: "貼り付けた内容を読む", onclick: () => { try { if (paste.value.trim()) { readEvents(paste.value, ""); S.pasteText = ""; } } catch (e) { setStatus(`読み込めませんでした：${e.message}`, true, "dStatus"); } } }),
-      el("button", { type: "button", class: "small", text: "書き方", onclick: () => { const h = $("dHelp"); h.hidden = !h.hidden; } })),
+      el("button", { type: "button", class: "small", text: "書き方", onclick: () => { const h = $("dHelp"); h.hidden = !h.hidden; if (!h.hidden) appear(h); } })),
     el("div", { class: "help", id: "dHelp", hidden: true },
       el("p", { text: "ICS：Google カレンダーの「設定」→ 対象のカレンダー →「エクスポート」で書き出せます（繰り返しの予定にも対応）。" }),
       el("p", { text: "テキスト：1行に1件、「2026-12-04 19:00-20:30」か「2026-12-05 終日」。" }),
@@ -1222,6 +1556,218 @@ async function copyText(text, btn, msg) {
   setTimeout(() => { btn.textContent = old; }, 1800);
 }
 
-if (typeof document !== "undefined" && document.body) {
+/* =================================================================
+   動きの調整（デバッグ用）
+   ・MOTION_PARAMS：動きごとに、変えられる値を全部並べたもの。既定値（def）は app.css の :root と MOTION と同じ
+   ・URL の末尾に ?tune：どのページにも右下に調整パネルを出す（このタブの間は、ページを移っても出したまま。?tune=0 で消す）
+   ・?screen=…：見たい画面（保存中・読み込み中など）で止める（DEBUG_SCREENS）
+   ・/lab（prototype/dev_server.py）：パーツごとに、変える前と後を並べて再生する実験室。値はこのパネルと共通
+   ================================================================= */
+const EASES = ["ease", "ease-out", "ease-in-out", "ease-in", "linear", "cubic-bezier(.22, 1, .36, 1)", "cubic-bezier(.3, .7, .4, 1)", "cubic-bezier(.34, 1.56, .64, 1)", "steps(4, end)"];
+const TINTS = ["var(--heat1)", "var(--heat2)", "var(--heat3)", "var(--paper)", "var(--sheet)", "transparent"];
+const INKS = ["var(--heat-ink1)", "var(--heat-ink2)", "var(--heat-ink3)", "var(--ink)", "var(--ink-soft)", "var(--ai)"];
+const PEAKS = ["var(--heat2)", "var(--heat3)", "var(--heat4)", "var(--heat5)", "var(--ai)", "var(--accent)"];
+const MR = (k, label, min, max, step, unit, def) => ({ k, label, min, max, step, unit, def });
+const MC = (k, label, opts, def) => ({ k, label, opts, def });
+const MOTION_PARAMS = [
+  { id: "hover", title: "カーソルを合わせる・押す（日のマス・入力の枠・まとめて選択のボタン）", params: [
+    MR("--hover-scale", "大きさ（1 より小さいと縮む）", .85, 1.15, .005, "", .97), MR("--hover-dur", "時間", 0, 600, 10, "ms", 160), MC("--hover-ease", "イージング", EASES, "ease"),
+    MC("--hover-tint", "淡い色", TINTS, "var(--heat1)"), MC("--hover-tint-ink", "淡い色の文字", INKS, "var(--heat-ink3)"), MC("--hover-edge", "淡い色の枠", [...TINTS, "var(--ai)"], "var(--heat3)"),
+    MR("--press-scale", "押したときの縮み", .8, 1, .005, "", .94)] },
+  { id: "pop", title: "確定（淡い色 → 濃い色）", params: [
+    MR("--pop-scale", "始まりの大きさ", .9, 1.3, .005, "", 1.04), MR("--pop-dur", "時間", 0, 1500, 20, "ms", 360), MC("--pop-ease", "イージング", EASES, "linear"),
+    MC("--pop-from", "始まりの色", TINTS, "var(--heat1)"), MR("--stagger", "1日ずつの遅れ", 0, 120, 2, "ms", 50), MR("popCap", "遅れの上限", 0, 120, 1, "日", 60)] },
+  { id: "pulse", title: "範囲の1日目の輪", params: [
+    MR("--pulse-scale", "広がり", 1, 1.3, .005, "", 1.05), MR("--pulse-dur", "一回の時間", .3, 4, .1, "s", 1.6), MR("--pulse-opacity", "濃さ", 0, 1, .05, "", .45),
+    MR("--pulse-width", "線の太さ", .5, 4, .5, "px", 1.5), MR("--pulse-inset", "マスとの間", 0, 10, 1, "px", 3)] },
+  { id: "drag", title: "なぞって選ぶ（スマホ）", params: [
+    MR("longPress", "長押しの長さ", 100, 1000, 10, "ms", 350), MR("dragSlop", "スクロールとみなす動き", 2, 30, 1, "px", 8)] },
+  { id: "loader", title: "ロード画面の1週間のマス", params: [
+    MR("--ld-cycle", "一巡の時間", .6, 6, .1, "s", 1.8), MR("--ld-step", "1マスずつの遅れ", 0, .6, .01, "s", .21), MR("--ld-lift", "膨らみ", 1, 1.4, .01, "", 1.19),
+    MR("--ld-size", "マスの大きさ", 6, 24, 1, "px", 12), MR("--ld-gap", "マスの間", 0, 12, 1, "px", 6), MR("--ld-radius", "角の丸み", 0, 12, 1, "px", 3),
+    MC("--ld-ease", "イージング", EASES, "ease-in-out"), MC("--ld-base", "地の色", TINTS, "var(--heat1)"), MC("--ld-peak", "灯る色", PEAKS, "var(--heat3)")] },
+  { id: "veil", title: "保存中の幕", params: [
+    MR("--veil-dur", "出る・消える時間", 0, 1000, 10, "ms", 390), MR("--veil-blur", "ぼかし", 0, 10, .5, "px", 2), MR("--veil-alpha", "幕の濃さ", 0, 100, 1, "%", 78),
+    MR("--veil-rise", "中身の浮き上がり", -20, 20, 1, "px", 0), MR("delay", "出るまでの待ち", 0, 1000, 10, "ms", 140), MR("min", "最低表示", 0, 3000, 50, "ms", 600),
+    MR("slowAfter", "「時間がかかっています」まで", 1000, 10000, 250, "ms", 4000)] },
+  { id: "spin", title: "ボタンの中の回転（入力の「保存する」）", params: [
+    MR("--spin-dur", "一回転の時間", .3, 3, .05, "s", .9), MR("--spin-size", "大きさ", 8, 28, 1, "px", 16), MR("--spin-width", "線の太さ", 1, 5, .5, "px", 2)] },
+  { id: "shake", title: "失敗したときのボタンの揺れ", params: [
+    MR("--shake", "揺れ幅", 0, 12, .5, "px", 3), MR("--shake-dur", "時間", .1, 1.2, .02, "s", .36)] },
+  { id: "skel", title: "読み込み中の仮の形", params: [
+    MR("--sk-dur", "光が流れる時間", .5, 5, .1, "s", 3.4), MR("--sk-light", "光の淡さ", 0, 100, 1, "%", 65), MR("--sk-step", "1マスずつの遅れ", 0, 80, 1, "ms", 0)] },
+  { id: "fade", title: "ページが出るときのフェード", params: [
+    MR("--fade-dur", "時間", 0, 1.5, .05, "s", .4), MR("--fade-y", "浮き上がり", 0, 20, 1, "px", 2)] },
+  /* ここからはカレンダーの見た目（app.css の「カレンダーの見た目」の :root） */
+  { id: "appear", title: "画面が変わるときにふわっと出る", params: [
+    MR("--appear-dur", "時間", 0, 1000, 10, "ms", 640), MC("--appear-ease", "イージング", EASES, "ease"),
+    MR("--appear-y", "下からのずれ", -20, 30, 1, "px", 17), MR("--slide-x", "月を移るときの横のずれ", 0, 60, 1, "px", 18), MR("--appear-scale", "始まりの大きさ", .9, 1.05, .005, "", .99), MR("--appear-blur", "始まりのぼかし", 0, 10, .5, "px", 0)] },
+  { id: "page", title: "ページが移り変わるとき", params: [
+    MR("--page-dur", "時間", 0, 1200, 10, "ms", 360), MC("--page-ease", "イージング", EASES, "ease"), MR("--page-y", "下からのずれ", -20, 40, 1, "px", 8),
+    MR("--page-out", "前のページが消える速さ（時間に対する割合）", .2, 1, .05, "", .6)] },
+  { id: "mark", title: "○△✕ を付けたとき", params: [
+    MR("--mark-dur", "時間", 0, 800, 10, "ms", 350), MC("--mark-ease", "イージング", EASES, "linear"),
+    MR("--mark-from", "始まりの大きさ", .2, 1.8, .05, "", .85), MR("--mark-stagger", "まとめて付けたときの枠ごとの遅れ", 0, 40, 1, "ms", 8)] },
+  { id: "pick", title: "まとめて選択で枠が選ばれる", params: [
+    MR("--pick-dur", "時間", 0, 800, 10, "ms", 280), MC("--pick-ease", "イージング", EASES, "ease-out"),
+    MR("--pick-stagger", "枠ごとの遅れ", 0, 40, 1, "ms", 6)] },
+  { id: "menu", title: "印のメニューが開く", params: [
+    MR("--menu-dur", "時間", 0, 600, 10, "ms", 180), MC("--menu-ease", "イージング", EASES, "cubic-bezier(.22, 1, .36, 1)"),
+    MR("--menu-scale", "始まりの大きさ", .5, 1, .01, "", .85), MR("--menu-y", "ずれ", -16, 16, 1, "px", -4),
+    MR("--menu-stagger", "印ごとの遅れ", 0, 120, 5, "ms", 25), MR("--menu-item", "印の大きさ", 32, 56, 1, "px", 37)] },
+  { id: "cal-common", title: "カレンダー：共通", params: [
+    MR("--cal-gap", "マスの間", 0, 12, .5, "px", 3), MR("--wd-size", "曜日の文字", 8, 18, .5, "px", 12), MR("--mh-size", "月の文字", 12, 36, 1, "px", 22),
+    MR("--months-gap", "月と月の間", 0, 48, 1, "px", 18)] },
+  { id: "cal-all", title: "カレンダー：みんなのカレンダー", params: [
+    MR("--cell-h", "マスの高さ（スマホ）", 30, 140, 1, "px", 62), MR("--cell-h-wide", "マスの高さ（広い画面）", 30, 160, 1, "px", 74),
+    MR("--cell-pad", "マスの内側の余白", 0, 10, .5, "px", 2), MR("--cell-line", "マスの線", 0, 4, .5, "px", 0), MR("--cell-radius", "マスの角", 0, 20, 1, "px", 4),
+    MR("--dn-size", "日付の文字", 8, 20, .5, "px", 11), MR("--half-h", "昼・夜の帯の高さ", 6, 48, 1, "px", 18), MR("--half-radius", "昼・夜の帯の角", 0, 12, .5, "px", 3.5),
+    MR("--half-size", "帯の文字（スマホ）", 8, 18, .5, "px", 10), MR("--half-size-wide", "帯の文字（広い画面）", 8, 20, .5, "px", 12.5)] },
+  { id: "cal-pick", title: "カレンダー：日を選ぶ（作る・候補日を足す）", params: [
+    MR("--pday-h", "マスの高さ", 24, 80, 1, "px", 44), MR("--pday-size", "日付の文字", 10, 24, .5, "px", 14), MR("--pday-radius", "マスの角", 0, 24, 1, "px", 6),
+    MR("--picker-max", "カレンダーの幅（最大）", 260, 720, 10, "px", 420), MR("--pm-size", "年月の文字", 12, 30, 1, "px", 18), MR("--today-dot", "今日の点", 0, 10, .5, "px", 4)] },
+  { id: "cal-mine", title: "カレンダー：あなたの入力", params: [
+    MR("--paint-h", "昼・夜の枠の高さ（スマホ）", 14, 64, 1, "px", 24), MR("--paint-h-wide", "昼・夜の枠の高さ（広い画面）", 18, 80, 1, "px", 44),
+    MR("--paint-radius", "枠の角", 0, 14, .5, "px", 3), MR("--paint-mark", "○△✕ の文字", 10, 28, .5, "px", 16.5), MR("--paint-label", "「昼」「夜」の文字", 7, 16, .5, "px", 8.5),
+    MR("--mine-line", "日の線", 0, 5, .5, "px", 0)] },
+];
+const TUNE_KEY = "awasegoyomi:tune";
+const allParams = () => MOTION_PARAMS.flatMap((g) => g.params);
+/* 値を当てる。CSS の値は target（:root か、実験室の「前」「後」の枠）に、JS の値は MOTION に */
+function applyMotionValue(target, p, v) {
+  if (p.k.startsWith("--")) target.style.setProperty(p.k, p.opts ? String(v) : `${v}${p.unit}`);
+  else if (target === document.documentElement) MOTION[p.k] = +v;
+}
+function applyMotionSet(target, values) { for (const p of allParams()) applyMotionValue(target, p, values[p.k] ?? p.def); }
+function applyStoredMotion(target) { applyMotionSet(target, store.get(TUNE_KEY, {})); }
+function motionCss(values) {
+  const css = allParams().filter((p) => p.k.startsWith("--")).map((p) => `  ${p.k}: ${p.opts ? (values[p.k] ?? p.def) : `${values[p.k] ?? p.def}${p.unit}`};`);
+  const js = allParams().filter((p) => !p.k.startsWith("--")).map((p) => `${p.k}: ${values[p.k] ?? p.def}`);
+  return `/* app.css の :root */\n:root {\n${css.join("\n")}\n}\n/* app.js の MOTION */\nconst MOTION = { ${js.join(", ")} };`;
+}
+function tuneOn() {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has("tune")) { if (q.get("tune") === "0") sessionStorage.removeItem("awasegoyomi:tune-on"); else sessionStorage.setItem("awasegoyomi:tune-on", "1"); }
+    return sessionStorage.getItem("awasegoyomi:tune-on") === "1";
+  } catch (e) { return new URLSearchParams(location.search).has("tune"); }
+}
+
+/* ---------- 見たい画面へ（?screen=…） ---------- */
+const DEBUG_SCREEN = (() => { try { return new URLSearchParams(location.search).get("screen") || ""; } catch (e) { return ""; } })();
+const DEBUG_SCREENS = [
+  ["", "作るページ", false], ["create-saving", "作るページ：作っている途中（幕）", false],
+  ["loading", "調整のページ：読み込み中（仮の形）", true], ["event", "調整のページ", true],
+  ["edit", "候補日を直す", true], ["edit-range", "候補日を直す：範囲の1日目を選んだところ（輪）", true],
+  ["edit-saving", "候補日を直す：保存中（幕）", true], ["edit-error", "候補日を直す：保存の失敗（揺れ）", true],
+  ["join", "参加する", true], ["joining", "参加する：参加している途中（幕）", true],
+  ["editor", "あなたの入力", true], ["editor-saving", "あなたの入力：保存中（ボタンの回転）", true],
+  ["people-deleting", "参加者：削除している途中（幕）", true], ["removing", "日程あわせの削除（画面ぜんぶの幕）", true],
+  ["output", "候補をテキストで出力", true],
+];
+const demoEventId = () => store.get("awasegoyomi:lab-demo", null);
+function screenUrl(id, eid) {
+  const ev = DEBUG_SCREENS.find((x) => x[0] === id);
+  const q = id && id !== "event" ? `?screen=${encodeURIComponent(id)}` : "";
+  return ev && ev[2] ? (eid ? `/m/${encodeURIComponent(eid)}${q}` : null) : `/m${q}`;
+}
+/* 幕を出したまま止める（終わらない通信のまね） */
+function holdLoading(opt) { withLoading({ ...opt, delay: 0 }, () => new Promise(() => {})).catch(() => {}); }
+function applyDebugScreen() {
+  const sc = DEBUG_SCREEN; if (!sc || sc === "event") return;
+  const show = (id) => { const b = $(id); if (b) b.scrollIntoView({ block: "start" }); };
+  const openEdit = () => { $("editBox").open = true; show("editBox"); };
+  const pickSomeone = () => {
+    const p = S.data.people.find((x) => S.keys.people[x.id]) || S.data.people[0];
+    if (!p) { setStatus("デバッグ：参加者がいません。実験室の「デモを用意」で作るか、参加してから開いてください", true, "mStatus"); return false; }
+    S.current = p.id; S.joining = false; renderMine(); renderPeople(); return true;
+  };
+  switch (sc) {
+    case "edit": openEdit(); break;
+    case "edit-range": {
+      openEdit();
+      const c = $("eCal").querySelector(".pday[data-iso]:not(.on):not(:disabled)");
+      if (c) { E.anchor = c.dataset.iso; E.hint = `${md(c.dataset.iso)} から。終わりの日をタップしてください（同じ日をもう一度で1日だけ。Esc でやめる）`; renderEdit(); }
+      break;
+    }
+    case "edit-saving": openEdit(); holdLoading({ box: $("editBox"), btn: $("eSave"), msg: "保存しています…" }); break;
+    case "edit-error": openEdit(); setStatus("デバッグ：通信がうまくいきませんでした（500）", true, "eStatus"); $("eSave").classList.add("shake"); break;
+    case "join": S.joining = true; renderMine(); show("mine"); break;
+    case "joining": S.joining = true; renderMine(); show("mine"); holdLoading({ box: $("mine"), btn: $("joinForm").querySelector("button.primary"), msg: "参加しています…" }); break;
+    case "editor": if (pickSomeone()) show("mine"); break;
+    case "editor-saving": if (pickSomeone()) { S.unsaved = true; S.saving = true; renderEditor(); show("mine"); } break;
+    case "people-deleting": show("peopleBox"); holdLoading({ box: $("peopleBox"), msg: "削除しています…" }); break;
+    case "removing": holdLoading({ box: "full", msg: "削除しています…" }); break;
+    case "output": $("outOpen").click(); break;
+  }
+}
+
+/* ---------- 調整パネル ---------- */
+function initTune() {
+  const saved = store.get(TUNE_KEY, {}), root = document.documentElement;
+  const panel = el("aside", { class: "tune", "aria-label": "動きと見た目の調整" });
+  const dump = el("pre"), rows = [];
+  const save = () => { store.set(TUNE_KEY, saved); dump.textContent = motionCss(saved); for (const r of rows) r.mark(); };
+  const toggle = el("button", { type: "button", text: "－", onclick: () => { panel.classList.toggle("min"); toggle.textContent = panel.classList.contains("min") ? "＋" : "－"; } });
+  panel.append(el("div", { class: "tune-h" }, el("span", { text: "動きと見た目の調整" }), toggle));
+  // 見たい画面へ
+  const eid = S.eid || demoEventId();
+  const sel = el("select", { "aria-label": "見たい画面", onchange: () => { const u = screenUrl(sel.value, eid); if (u) location.href = u; } },
+    el("option", { value: "-", text: "画面を選んで移る…" }),
+    ...DEBUG_SCREENS.map(([id, label, needEv]) => el("option", { value: id, disabled: needEv && !eid, selected: false, text: label + (needEv && !eid ? "（日程あわせが必要）" : "") })));
+  sel.value = "-";
+  panel.append(sel, el("div", { class: "row" },
+    el("a", { class: "btn", href: "/lab", style: { "font-size": "12px", padding: "3px 8px", "min-height": "0", background: "#2a2e35", color: "inherit", "border-color": "#3a3f47" } }, "実験室（前後を比べる）"),
+    el("button", { type: "button", text: "パネルを消す", onclick: () => { location.href = location.pathname + "?tune=0"; } })));
+  for (const g of MOTION_PARAMS) {
+    const det = el("details", {}, el("summary", { text: g.title }));
+    for (const p of g.params) {
+      const val = saved[p.k] ?? p.def;
+      let input; const out = el("output");
+      if (p.opts) {
+        input = el("select", {}, ...p.opts.map((o) => el("option", { value: o, text: o.replace(/^var\(--(.+)\)$/, "$1") })));
+        input.value = val;
+      } else { input = el("input", { type: "range", min: p.min, max: p.max, step: p.step }); input.value = val; out.value = `${val}${p.unit}`; }
+      const label = el("label", {}, el("span", { text: p.label }), input, out);
+      const mark = () => label.classList.toggle("chg", String(saved[p.k] ?? p.def) !== String(p.def));
+      input.addEventListener("input", () => {
+        const v = p.opts ? input.value : +input.value;
+        if (!p.opts) out.value = `${v}${p.unit}`;
+        if (String(v) === String(p.def)) delete saved[p.k]; else saved[p.k] = v;
+        applyMotionValue(root, p, v); save();
+      });
+      rows.push({ p, input, out, mark });
+      det.append(label);
+    }
+    if (g.id === "veil") det.append(el("div", { class: "row" }, el("button", { type: "button", text: "幕を3秒出す", onclick: () => {
+      const box = document.querySelector("#editBox[open]") || (!$("create").hidden && $("createForm")) || $("mine");
+      withLoading({ box: box && box.offsetParent ? box : "full", msg: "保存しています…" }, () => sleep(3000));
+    } })));
+    panel.append(det);
+  }
+  panel.append(el("div", { class: "row" },
+    el("button", { type: "button", text: "すべて既定に戻す", onclick: () => {
+      for (const k of Object.keys(saved)) delete saved[k];
+      for (const r of rows) { r.input.value = r.p.def; if (!r.p.opts) r.out.value = `${r.p.def}${r.p.unit}`; applyMotionValue(root, r.p, r.p.def); }
+      save();
+    } }),
+    el("button", { type: "button", text: "CSS をコピー", onclick: (e) => copyText(dump.textContent, e.currentTarget, "コピーしました") })),
+    dump);
+  document.body.append(panel);
+  save();
+}
+
+// 実験室（/lab）は、この中の部品（MOTION_PARAMS・withLoading など）だけを使うので、ページは動かさない
+if (typeof document !== "undefined" && document.body && !document.body.dataset.lab) {
+  if (tuneOn()) applyStoredMotion(document.documentElement);
+  // ページの移り変わり：使えるブラウザは CSS の @view-transition で前のページから入れ替わる。使えないブラウザは、読み込んだときにふわっと出す
+  if (!("onpagereveal" in window)) {
+    const w = document.querySelector(".wrap");
+    if (w) { w.classList.add("page-in"); w.addEventListener("animationend", (e) => { if (e.target === w) w.classList.remove("page-in"); }); }   // 終わったら外す（中の position: fixed のため）
+  }
   if (S.eid) initEvent(); else initCreate();
+  // ページの中のプルダウンは、すべて動きのあるメニューにする（あとから描いたものも）
+  const wrap = document.querySelector(".wrap");
+  if (wrap) { enhanceSelects(wrap); new MutationObserver(() => enhanceSelects(wrap)).observe(wrap, { childList: true, subtree: true }); }
+  if (tuneOn()) initTune();
 }

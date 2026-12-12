@@ -91,27 +91,27 @@ button:disabled { opacity: .55; cursor: default; }
 
 /* カレンダー */
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12px; color: var(--ink-soft); }
-.months { display: grid; gap: 18px; }
+.months { display: grid; gap: var(--months-gap); }
 @media (min-width: 760px) { .months:not(.mine) { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); } }
 .month { min-width: 0; }
 .mh { margin: 0 0 6px; display: flex; align-items: baseline; gap: 8px; font-family: var(--f-body); }
 .mh .y { font-size: 13px; color: var(--ink-soft); }
-.mh .m { font-size: 22px; }
-.grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
-.wd { text-align: center; font-size: 12px; color: var(--ink-soft); padding: 2px 0; border-bottom: 1px solid var(--rule); }
+.mh .m { font-size: var(--mh-size); }
+.grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--cal-gap); }
+.wd { text-align: center; font-size: var(--wd-size); color: var(--ink-soft); padding: 2px 0; border-bottom: 1px solid var(--rule); }
 .wd.sun { color: var(--sun); } .wd.sat { color: var(--sat); }
-.cell { position: relative; display: grid; grid-template-rows: auto 1fr 1fr; gap: 0; align-items: stretch; padding: 2px; min-height: 62px; border: 1px solid var(--rule);
-  border-radius: 4px; background: var(--sheet); color: var(--ink); text-align: left; min-width: 0; }
+.cell { position: relative; display: grid; grid-template-rows: auto 1fr 1fr; gap: 0; align-items: stretch; padding: var(--cell-pad); min-height: var(--cell-h); border: var(--cell-line) solid var(--rule);
+  border-radius: var(--cell-radius); background: var(--sheet); color: var(--ink); text-align: left; min-width: 0; }
 button.cell { cursor: pointer; }
 .cell.out { background: transparent; border-style: dashed; color: var(--ink-soft); grid-template-rows: auto; }   /* 候補日でない日：薄い文字色（読める濃さ）で示す */
 .cell.sel { outline: 2px solid var(--ai); outline-offset: 1px; }
-.cell .dn { font-family: var(--f-mono); font-size: 11px; line-height: 1.2; padding-left: 2px; }
+.cell .dn { font-family: var(--f-mono); font-size: var(--dn-size); line-height: 1.2; padding-left: 2px; }
 .cell.sun .dn { color: var(--sun); } .cell.sat .dn { color: var(--sat); }
 /* 昼と夜の間に余白を置かない。内訳（○△✕ の人数）はマスの中には出さない（タップすると下の日の詳細に出る） */
-.half { display: flex; align-items: center; justify-content: center; border-radius: 0; font-family: var(--f-mono); font-size: 10px; line-height: 1.1; letter-spacing: -.02em;
-  white-space: nowrap; overflow: hidden; min-height: 18px; }
-.cell.in .half:nth-child(2) { border-radius: 2px 2px 0 0; } .cell.in .half:nth-child(3) { border-radius: 0 0 2px 2px; }
-@media (min-width: 560px) { .cell { min-height: 74px; } .half { font-size: 12.5px; } }
+.half { display: flex; align-items: center; justify-content: center; border-radius: 0; font-family: var(--f-mono); font-size: var(--half-size); line-height: 1.1; letter-spacing: -.02em;
+  white-space: nowrap; overflow: hidden; min-height: var(--half-h); }
+.cell.in .half:nth-child(2) { border-radius: var(--half-radius) var(--half-radius) 0 0; } .cell.in .half:nth-child(3) { border-radius: 0 0 var(--half-radius) var(--half-radius); }
+@media (min-width: 560px) { .cell { min-height: var(--cell-h-wide); } .half { font-size: var(--half-size-wide); } }
 
 /* 日の詳細 */
 .day { border-top: 1px solid var(--rule); padding-top: 12px; display: grid; gap: 8px; }
@@ -210,11 +210,11 @@ button.wd { font: inherit; font-size: 12px; padding: 2px 0; border-radius: 4px; 
 #eMemo { font-family: var(--f-body); font-size: 14px; }
 
 /* タップで日を選ぶカレンダー（作るページ・候補日を足す） */
-.picker { display: grid; gap: 6px; max-width: 420px; }
+.picker { display: grid; gap: 6px; max-width: var(--picker-max); }
 .picker .mh { display: none; }
 .pnav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.pnav .pm { font-family: var(--f-body); font-size: 18px; }
-.pday { justify-content: center; min-height: 44px; padding: 0; font-family: var(--f-mono); font-size: 14px; }
+.pnav .pm { font-family: var(--f-body); font-size: var(--pm-size); }
+.pday { justify-content: center; min-height: var(--pday-h); padding: 0; font-family: var(--f-mono); font-size: var(--pday-size); border-radius: var(--pday-radius); }
 .pday.sun { color: var(--sun); } .pday.sat { color: var(--sat); }
 .pday.on { background: var(--heat3); color: var(--heat-ink3); border-color: var(--ai); }
 .pday.edge { background: var(--ai); color: var(--ai-ink); }
@@ -233,15 +233,15 @@ details.box > summary { cursor: pointer; }
 .apply.pen-o { color: var(--ok); } .apply.pen-t { color: var(--maybe); } .apply.pen-x { color: var(--ng); }
 
 /* 自分のカレンダー：枠ごとのプルダウンメニュー */
-.paint { display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: 3px; border: 1px solid var(--rule); background: var(--paper); min-height: 30px; min-width: 0; }
-.paint small { font-size: 10px; color: var(--ink-soft); flex: none; }
+.paint { display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: var(--paint-radius); border: 1px solid var(--rule); background: var(--paper); min-height: 30px; min-width: 0; }
+.paint small { font-size: var(--paint-label); color: var(--ink-soft); flex: none; }
 .paint select.mark { flex: 1; min-width: 0; width: 100%; padding: 2px 0 2px 2px; border: 0; background: transparent; font-size: 15px; font-weight: 700; color: var(--ink); cursor: pointer; }
 .paint select.mark.m-o { color: var(--ok); } .paint select.mark.m-t { color: var(--maybe); } .paint select.mark.m-x { color: var(--ng); }
 .paint select.mark:not(.manual) { font-weight: 500; }
 /* メニューは透明にして枠いっぱいに重ね、選んだ印は b で見せる（スマホの狭い枠でも読めるように）。▾ でメニューだと示す */
 .paint { position: relative; justify-content: space-between; }
 .paint select.mark { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
-.paint b { flex: 1; text-align: center; font-size: 16px; line-height: 1; padding-right: 6px; }
+.paint b { flex: 1; text-align: center; font-size: var(--paint-mark); line-height: 1; padding-right: 6px; }
 .paint.m-o b { color: var(--ok); } .paint.m-t b { color: var(--maybe); } .paint.m-x b { color: var(--ng); } .paint.m-none b { color: var(--ink-soft); }   /* 未入力の「−」も文字なので 4.5:1 以上（罫の色では 1.6:1 しかなかった） */
 .paint.auto b { font-weight: 400; }   /* 自動の印は細字で見分ける（透明度を下げると、地とのコントラストが足りなくなる） */
 .paint.manual.m-o { background: var(--heat2); } .paint.manual.m-o b { color: var(--heat-ink2); }
@@ -335,17 +335,11 @@ details > summary { padding: 12px 0; }
 .foot-row { justify-content: space-between; }
 .undo { border: 1px solid var(--rule); border-radius: var(--r); padding: 4px 4px 4px 12px; justify-content: space-between; background: var(--paper); }
 
-/* 選ぶボタン（曜日・全部/平日など・時間帯）は M3 のフィルタチップの形：選ばれた＝淡い地＋✓＋濃い文字、選ばれていない＝枠だけ（利用者の指定：案2）。
-   ✓ があるので、色が見分けにくくても選ばれているかが分かる（淡い地と白い地の差は 1.5〜1.8:1 しかないため）。
-   ✓ は文字と同じ色（--heat-ink2。淡い地に対して 7:1 前後。--ai だと配色によって 1.3:1 しかない）。
-   「複数選択モード」は色だけで見せる（利用者の指定）ので、今までどおり濃い地で ✓ を付けない */
+/* 選ぶボタン（曜日・全部/平日など・時間帯）は M3 のフィルタチップの形：選ばれた＝淡い地＋濃い文字＋枠の色、選ばれていない＝枠だけ（利用者の指定：案2）。
+   「複数選択モード」は今までどおり濃い地 */
 .tg.on:not(.pickmode), .bulk button.small.on, button.wd.on { background: var(--heat2); color: var(--heat-ink2); border-color: var(--ai); }
-.tg.on:not(.pickmode)::before, .bulk button.small.on::before, button.wd.on::before { content: "✓"; margin-right: 2px; font-weight: 700; }
-.tg.on:not(.pickmode) { padding-left: 4px; padding-right: 6px; }
-/* 曜日のボタン（まとめて選択の日〜土と、自分のカレンダーの見出し）は幅を変えない：✓ は左上に小さく重ねる */
-.tg.wdt.on, button.wd.on { position: relative; padding-left: 10px; padding-right: 10px; }
-button.wd.on { padding-left: 0; padding-right: 0; }
-.tg.wdt.on::before, button.wd.on::before { position: absolute; top: 0; left: 3px; font-size: 11px; margin: 0; }
+/* まとめて選択（曜日・全部/平日など・時間帯）には ✓ を付けない（利用者の指定）。
+   選ばれているかは、淡い地・濃い文字・枠の色で見せる */
 
 /* みんなのカレンダー：複数の月は横に並べ、横にスクロール（スマホはスワイプ）して移る（1か月ずつ止まる。欄の高さは1か月分）。
    スマホでもスワイプで月を移れるように、どの画面幅でも横に並べる（利用者の指定）。幅 760〜959px は今までどおり2か月ずつ見せる */
@@ -384,7 +378,7 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 /* 日を選ぶカレンダーの今日：数字の下に小さな点 */
 .pday { position: relative; }
 .pday.today { font-weight: 700; }
-.pday.today::after { content: ""; position: absolute; left: 50%; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.pday.today::after { content: ""; position: absolute; left: 50%; bottom: 5px; width: var(--today-dot); height: var(--today-dot); margin-left: calc(var(--today-dot) / -2); border-radius: 50%; background: currentColor; }
 /* スマホなどの狭い画面では、印のメニューの ▾ を出さない（狭いマスで印とぶつかるため。マスを押すとメニューが開くのは同じ。利用者の指定） */
 @media (max-width: 700px) {
   .paint::after { display: none; }
@@ -393,9 +387,9 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 /* 入力するカレンダー：候補日の無い週は、日付の数字だけの高さに縮める（行の高さをそろえる指定は戻した。利用者の指定）。
    候補日のある週は、候補でない日も候補日と同じ高さ。
    昼・夜の選択肢は、中身が収まる最低限の高さ（24px。押しやすさの最低基準 WCAG 2.2 の 2.5.8 の 24px は満たす） */
-.months.mine .paint { min-height: 24px; }
+.months.mine .paint { min-height: var(--paint-h); }
 /* PC など広い画面（幅 701px 以上。スマホの境目 700px に合わせる）では、昼・夜の選択肢を 44px にする（利用者の指定。スマホは 24px のまま） */
-@media (min-width: 701px) { .months.mine .paint { min-height: 44px; } }
+@media (min-width: 701px) { .months.mine .paint { min-height: var(--paint-h-wide); } }
 /* 候補：出し切れない分（fitBest で決める）は隠す */
 #best > li.cut { display: none; }
 /* 月を移るボタン（みんなのカレンダー。月を横に並べる広い画面で、前・次の月があるときだけ） */
@@ -408,11 +402,7 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 .tone button[aria-checked="true"]::before { content: "✓"; margin-right: 2px; font-weight: 700; }
 .seg-btn.on, .seg input:checked + span { background: var(--heat2); color: var(--heat-ink2); box-shadow: none; border-color: var(--ai); }
 .seg-btn.on small, .seg input:checked + span small { color: var(--heat-ink2); }
-.seg-btn.on > span:first-child::before, .seg input:checked + span::before { content: "✓ "; font-weight: 700; }
-/* 参加する前の「入力のしかた」：選ばれたものの ✓ を名前の左に並べる（中身を縦に並べる組み方なので、✓ だけが別の行にならないように） */
-.seg input:checked + span { grid-template-columns: auto 1fr; column-gap: 0; }
-.seg input:checked + span small { grid-column: 1 / -1; }
-.seg input:checked + span::before { margin-right: 4px; }
+/* 入力のしかた（カレンダー・インポート）には ✓ を付けない。選ばれているかは淡い地と枠の色で見せる（利用者の指定） */
 /* 作るページの日程の選び方（範囲・候補にする日・候補にしない日）。雰囲気の切り替えと同じ形 */
 .pickseg button { flex: 1 1 auto; justify-content: center; }
 
@@ -453,7 +443,7 @@ button.wd.on { padding-left: 0; padding-right: 0; }
   .bulk .lbl { width: 100%; min-height: 0; }
 }
 /* 入力するカレンダー：入力する日（候補日）のマスの枠線を太く、濃くして、どこを選べばよいか分かりやすくする */
-.months.mine .cell.in { border: 2px solid var(--ink-soft); padding: 1px; }
+.months.mine .cell.in { border: var(--mine-line) solid var(--ink-soft); padding: 1px; }
 
 /* ---------- レビューの指示（2回目） ---------- */
 .note.lines { white-space: pre-line; }   /* 文の区切りの改行をそのまま出す */
@@ -463,4 +453,332 @@ button.wd.on { padding-left: 0; padding-right: 0; }
 @media (max-width: 700px) {
   .tone { margin: 6px 0; }               /* スマホ：雰囲気の上下に余白 */
   #copyUrl { display: none; }            /* スマホ：URL をコピーは出さない（利用者の指定） */
+}
+
+/* ===== カレンダーの見た目 =====
+   大きさ・間・角・文字・線は、この変数で決める（値は今までのまま）。?tune の調整パネルと実験室の「カレンダー：」で変えられる。
+   色は日程あわせごとにサーバーが決める（ことばパレット）ので、ここでは扱わない */
+:root {
+  /* 共通 */
+  --cal-gap: 3px;          /* マスの間（どのカレンダーも） */
+  --wd-size: 12px;         /* 曜日の文字 */
+  --mh-size: 22px;         /* 月の文字 */
+  --months-gap: 18px;      /* 月と月の間 */
+  /* みんなのカレンダー */
+  --cell-h: 62px; --cell-h-wide: 74px;      /* マスの高さ（スマホ／幅 560px 以上） */
+  --cell-pad: 2px; --cell-line: 0px; --cell-radius: 4px;   /* 線は引かず、マスは地の色で分ける（ミニマル。利用者の指定） */
+  --dn-size: 11px;         /* 日付の数字 */
+  --half-size: 10px; --half-size-wide: 12.5px; --half-h: 18px; --half-radius: 3.5px;   /* 昼・夜の帯 */
+  /* 日を選ぶカレンダー（作るページ・候補日を足す） */
+  --pday-h: 44px; --pday-size: 14px; --pday-radius: 6px; --picker-max: 420px; --pm-size: 18px; --today-dot: 4px;
+  /* あなたの入力 */
+  --paint-h: 24px; --paint-h-wide: 44px;    /* 昼・夜の枠の高さ（スマホ／幅 701px 以上） */
+  --paint-radius: 3px; --paint-mark: 16.5px; --paint-label: 8.5px; --mine-line: 0px;
+}
+
+/* ===== 動き =====
+   値はこの :root の変数だけで決める（どの値も app.js の MOTION_PARAMS に並べてあり、調整パネルと実験室で変えられる）。
+   ・URL の末尾に ?tune：どのページにも右下に調整パネルを出す（?tune=0 で消す）
+   ・/lab（prototype/dev_server.py で動かしたとき）：パーツごとに、変える前と後を並べて再生する実験室
+   方針（利用者の指定）：動きは小さく、色は淡く。カーソルを合わせると少し膨らんで淡い色、確定すると濃い色になる。
+   .is-hover・.is-active は、実験室でカーソルを合わせた状態・押した状態を再生するための印 */
+:root {
+  /* カーソルを合わせる・押す（日のマス・入力の枠） */
+  --hover-scale: .97; --hover-dur: 160ms; --hover-ease: ease; --hover-tint: var(--heat1); --hover-tint-ink: var(--heat-ink3); --hover-edge: var(--heat3);
+  --press-scale: .94;
+  /* 確定：淡い色から濃い色へ */
+  --pop-scale: 1.04; --pop-dur: 360ms; --pop-ease: linear; --stagger: 50ms; --pop-from: var(--heat1);
+  /* 範囲の1日目の輪 */
+  --pulse-scale: 1.05; --pulse-dur: 1.6s; --pulse-opacity: .45; --pulse-width: 1.5px; --pulse-inset: 3px;
+  /* ロード画面の1週間のマス */
+  --ld-cycle: 1.8s; --ld-step: .21s; --ld-lift: 1.19; --ld-size: 12px; --ld-gap: 6px; --ld-radius: 3px; --ld-ease: ease-in-out;
+  --ld-base: var(--heat1); --ld-peak: var(--heat3);
+  /* 保存中の幕 */
+  --veil-dur: 390ms; --veil-blur: 2px; --veil-alpha: 78%; --veil-rise: 0px;
+  /* ボタンの中の回転 */
+  --spin-dur: .9s; --spin-size: 16px; --spin-width: 2px;
+  /* 失敗したときのボタンの揺れ */
+  --shake: 3px; --shake-dur: .36s;
+  /* 最初の読み込みの仮の形 */
+  --sk-dur: 3.4s; --sk-light: 65%; --sk-step: 0ms;
+  /* ページが出るときのフェード */
+  --fade-dur: .4s; --fade-y: 2px;
+}
+.box { position: relative; }
+/* なぞって範囲を選ぶので、日を選ぶカレンダーでは文字の選択と長押しのメニューを出さない（縦のスクロールはできる。なぞるのは長押しのあと） */
+.picker .grid { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pday.pv { background: var(--hover-tint); color: var(--hover-tint-ink); border-color: var(--ai); border-style: dashed; }
+.pday.pv.pv-rm { background: transparent; text-decoration: line-through; }
+.pday.anchor { box-shadow: inset 0 0 0 2px var(--ai); }
+.pick-hint { font-size: 13px; color: var(--ink-soft); margin: 0; min-height: 1.4em; }
+@media (prefers-reduced-motion: no-preference) {
+  .pday, .paint { transition: transform var(--hover-dur) var(--hover-ease), background-color var(--hover-dur) var(--hover-ease), color var(--hover-dur) var(--hover-ease), border-color var(--hover-dur) var(--hover-ease); }
+  .pday.anchor::before { content: ""; position: absolute; inset: calc(var(--pulse-inset) * -1); border-radius: calc(var(--pday-radius) + var(--pulse-inset) - 1px); border: var(--pulse-width) solid var(--ai); opacity: 0; animation: anchorPulse var(--pulse-dur) ease-out infinite; pointer-events: none; }
+  .pday.pop { animation: popDeepen var(--pop-dur) var(--pop-ease) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
+  .fade-in { animation: fadeIn var(--fade-dur) ease both; }
+  .shake { animation: shake var(--shake-dur) ease; }
+}
+/* カーソルを合わせる：少し膨らみ、まだ選んでいない日は淡い色。押している間は少し縮む */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .pday:not(:disabled):hover, .paint:hover { transform: scale(var(--hover-scale)); z-index: 1; }
+  .pday:not(:disabled):active, .paint:active { transform: scale(var(--press-scale)); }
+}
+.pday.is-hover, .paint.is-hover { transform: scale(var(--hover-scale)); z-index: 1; }
+.pday.is-active, .paint.is-active { transform: scale(var(--press-scale)); }
+@media (hover: hover) {
+  .pday:not(:disabled):not(.on):not(.add):not(.edge):not(.rm):not(.pv):hover { background: var(--hover-tint); color: var(--hover-tint-ink); border-color: var(--hover-edge); }
+  .paint.m-none:hover, .paint.auto:hover { background: var(--hover-tint); }
+  .paint.m-none:hover b, .paint.auto:hover b, .paint.m-none:hover small, .paint.auto:hover small { color: var(--hover-tint-ink); }
+}
+.pday.is-hover:not(.on):not(.add):not(.edge):not(.rm):not(.pv) { background: var(--hover-tint); color: var(--hover-tint-ink); border-color: var(--hover-edge); }
+.paint.is-hover.m-none, .paint.is-hover.auto { background: var(--hover-tint); }
+@keyframes anchorPulse { 0% { opacity: var(--pulse-opacity); transform: scale(.98); } 100% { opacity: 0; transform: scale(var(--pulse-scale)); } }
+/* 確定：カーソルを合わせたときの淡い色・大きさから、濃い色・元の大きさへ */
+@keyframes popDeepen { 0% { transform: scale(var(--pop-scale)); background: var(--pop-from); color: var(--hover-tint-ink); border-color: var(--hover-edge); } 100% { transform: scale(1); } }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(var(--fade-y)); } }
+@keyframes shake { 25%, 75% { transform: translateX(calc(var(--shake) * -1)); } 50% { transform: translateX(var(--shake)); } }
+
+/* 保存中の幕：欄を覆い、見えている部分の真ん中に、1週間のマスが淡い色で順に灯る */
+.veil { position: absolute; inset: 0; z-index: 30; border-radius: inherit;
+  background: color-mix(in srgb, var(--sheet) var(--veil-alpha), transparent); backdrop-filter: blur(var(--veil-blur)); -webkit-backdrop-filter: blur(var(--veil-blur));
+  opacity: 0; pointer-events: none; transition: opacity var(--veil-dur) ease; }
+.veil.show { opacity: 1; pointer-events: auto; }
+.veil.full { position: fixed; border-radius: 0; z-index: 100; }
+.veil-in { position: absolute; left: 50%; top: 50%; transform: translate(-50%, calc(-50% + var(--veil-rise))); transition: transform var(--veil-dur) ease;
+  display: grid; gap: 10px; justify-items: center; text-align: center; width: max-content; max-width: 90%; }
+.veil.show .veil-in { transform: translate(-50%, -50%); }
+.veil-msg { font-size: 14px; color: var(--ink); }
+.veil-sub { font-size: 12px; color: var(--ink-soft); min-height: 1.4em; }
+.ld-week { display: grid; grid-template-columns: repeat(7, var(--ld-size)); gap: var(--ld-gap); }
+.ld-week i { height: var(--ld-size); border-radius: var(--ld-radius); background: var(--ld-base);
+  animation: weekGlow var(--ld-cycle) var(--ld-ease) infinite; animation-delay: calc(var(--i, 0) * var(--ld-step)); }
+@keyframes weekGlow { 0%, 100% { background: var(--ld-base); transform: scale(1); } 30% { background: var(--ld-peak); transform: scale(var(--ld-lift)); } 60% { background: color-mix(in srgb, var(--ld-base) 50%, var(--ld-peak)); transform: scale(1); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+/* ボタンの中だけで回す（入力の欄の下に貼り付く「保存する」） */
+button.busy { color: transparent !important; }
+button.busy::after { content: ""; position: absolute; left: 50%; top: 50%; width: var(--spin-size); height: var(--spin-size); margin: calc(var(--spin-size) / -2) 0 0 calc(var(--spin-size) / -2); border-radius: 50%;
+  border: var(--spin-width) solid color-mix(in srgb, var(--ai-ink) 30%, transparent); border-top-color: var(--ai-ink); animation: spin var(--spin-dur) linear infinite; }
+button.primary { position: relative; }
+
+/* 最初の読み込み中の仮の形（淡い光がゆっくり流れる） */
+.skel { display: grid; gap: 10px; }
+.sk { border-radius: 4px; background: linear-gradient(90deg, var(--heat1) 0%, color-mix(in srgb, var(--heat1) var(--sk-light), var(--sheet)) 40%, var(--heat1) 80%); background-size: 300% 100%;
+  animation: shimmer var(--sk-dur) linear infinite; animation-delay: calc(var(--i, 0) * var(--sk-step)); }
+.skel .sk.t { height: 14px; width: 30%; } .skel .sk.l { height: 14px; width: 85%; } .skel .sk.l2 { height: 14px; width: 45%; }
+.skel .g { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.skel .g .sk { height: 44px; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } .ld-week i { animation-duration: calc(var(--ld-cycle) * 2); } }
+
+/* ?tune のときだけ出す調整パネル */
+.tune { position: fixed; right: 12px; bottom: 12px; z-index: 200; width: 320px; max-height: calc(100vh - 24px); overflow: auto; display: grid; gap: 6px;
+  background: #1d2026; color: #e9ebee; border-radius: 10px; padding: 10px 12px; font-size: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
+.tune.min > :not(.tune-h) { display: none; }
+.tune-h { display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+.tune h4 { margin: 4px 0 0; font-size: 11px; font-weight: 500; color: #a2a8b2; border-top: 1px solid #333; padding-top: 6px; }
+.tune label { display: grid; grid-template-columns: 110px 1fr 48px; gap: 6px; align-items: center; }
+.tune output { font-family: var(--f-mono); text-align: right; color: #a2a8b2; }
+.tune input[type=range] { min-height: 0; padding: 0; background: transparent; border: 0; }
+.tune button { min-height: 0; font-size: 12px; padding: 3px 8px; background: #2a2e35; color: inherit; border-color: #3a3f47; }
+.tune pre { margin: 0; padding: 6px 8px; background: #121418; border-radius: 6px; font-size: 11px; white-space: pre-wrap; color: #b9c7e0; font-family: var(--f-mono); user-select: all; }
+.tune details { border-top: 1px solid #333; padding-top: 4px; }
+.tune summary { cursor: pointer; color: #cfd5de; font-size: 11.5px; padding: 2px 0; }
+.tune select { min-height: 0; padding: 2px 4px; font-size: 12px; background: #2a2e35; color: inherit; border-color: #3a3f47; }
+.tune label.chg > span:first-child { color: #ffd27a; }
+.tune label.chg > span:first-child::before { content: "● "; font-size: 9px; }
+.tune .row { gap: 4px; }
+
+/* ===== ミニマル（利用者の指定）=====
+   線を引かない。マス・枠は、地の色の差だけで分ける。選んでいる・押せるの合図だけ細い線（1.5px 以下）を残す。
+   スマホでは、カレンダーの中に ○△✕ と日付の数字のほかは出さない */
+.wd { border-bottom: 0; }
+.cell { border-color: transparent; }
+.cell.in { background: var(--paper); }                    /* 候補日：薄い地の色（線の代わり） */
+.cell.out { background: transparent; }                    /* 候補でない日：地なし・数字だけ */
+.half.lv0 { background: transparent !important; }          /* 色なしの帯は箱を描かない（マスの地のまま。色は app.js が直に当てるので !important） */
+.pday, button.wd { border-color: transparent; background: var(--paper); }
+.pday:disabled { background: transparent; }
+.pnav button { border-color: transparent; background: transparent; }   /* 月を移る ‹ › も枠なし */
+.pday.on { border-color: transparent; }
+.pday.rm { border-color: var(--rule); }
+.paint, .paint.fixed { border: 0; background: var(--sheet); }   /* 印の枠：入力する日の地（paper）の上に、もう一段明るい地 */
+.months.mine .cell.in { padding: 2px; gap: 2px; }
+.paint.picked { outline-width: 1.5px; outline-offset: -1.5px; }
+.months.mine .cell.daysel { box-shadow: inset 0 0 0 1.5px var(--ai); }
+.pday.anchor { box-shadow: inset 0 0 0 1.5px var(--ai); }
+@media (max-width: 700px) {
+  .wrap { padding-left: 10px; padding-right: 10px; gap: 16px; }
+  .box { padding: 14px 12px; }
+  #allBox, #mine { padding-left: 8px; padding-right: 8px; }  /* カレンダーの幅を広く取る */
+  .grid { gap: 2px; }
+  .months.mine .paint small { display: none; }               /* 「昼」「夜」の字は出さない（上が昼、下が夜） */
+  .months.mine .paint b { padding: 0; }
+  .paint.m-none b { visibility: hidden; }                    /* 未入力の「−」も出さない（空いた枠のまま） */
+}
+
+/* ===== 枠を押したときの線は、枠の内側に引く（外に出ると隣のマスにかかったり、カレンダーの端で切れたりする）===== */
+.cell.sel { outline: 1.5px solid var(--ai); outline-offset: -1.5px; }
+.cell:focus-visible, .pday:focus-visible, .paint:focus-visible, .daypick:focus-visible { outline: 1.5px solid var(--ai); outline-offset: -1.5px; }
+.paint:focus-within { outline: 0; }
+
+/* ===== 印のメニュー（枠を押すと、枠から広がって開く）===== */
+:root { --menu-dur: 180ms; --menu-ease: cubic-bezier(.22, 1, .36, 1); --menu-scale: .85; --menu-y: -4px; --menu-stagger: 25ms; --menu-item: 37px; }
+button.paint { font: inherit; color: inherit; width: 100%; min-width: 0; cursor: pointer; text-align: center; }
+.mkmenu { position: fixed; z-index: 30; display: flex; gap: 2px; padding: 4px; border-radius: 10px; background: var(--sheet);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
+  opacity: 0; transform: translateY(var(--menu-y)) scale(var(--menu-scale)); }
+.mkmenu.above { transform: translateY(calc(var(--menu-y) * -1)) scale(var(--menu-scale)); }
+.mkmenu.open { opacity: 1; transform: none; }
+.mkmenu .mi { min-width: var(--menu-item); min-height: var(--menu-item); padding: 0 8px; justify-content: center; border: 0; border-radius: 7px; background: transparent;
+  font-size: 18px; font-weight: 700; line-height: 1; }
+.mkmenu .mi-o { color: var(--ok); } .mkmenu .mi-t { color: var(--maybe); } .mkmenu .mi-x { color: var(--ng); }
+.mkmenu .mi-clear { font-size: 12px; font-weight: 500; color: var(--ink-soft); }
+.mkmenu .mi.cur { background: var(--heat1); }
+.paint.menu-open { outline: 1.5px solid var(--ai); outline-offset: -1.5px; }   /* メニューを開いている枠（線は内側） */
+.mkmenu .mi:hover, .mkmenu .mi:focus-visible { background: var(--hover-tint); outline: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .mkmenu { transition: opacity var(--menu-dur) var(--menu-ease), transform var(--menu-dur) var(--menu-ease); }
+  .mkmenu.closing { transition-duration: calc(var(--menu-dur) * .6); }
+  .mkmenu.open .mi { animation: menuItemIn var(--menu-dur) var(--menu-ease) both; animation-delay: calc(var(--i, 0) * var(--menu-stagger)); }
+}
+@keyframes menuItemIn { from { opacity: 0; transform: scale(.8); } to { opacity: 1; transform: none; } }
+
+/* ===== カレンダーの印の枠：プルダウンの ▾ は出さない（押すと動きのあるメニューが開く）===== */
+.paint::after { display: none; }
+.paint b { padding-right: 0; }
+
+/* ===== プルダウン（編集する人・時間帯・雰囲気など）：押すと、印のメニューと同じ動きで縦の一覧が開く ===== */
+select.fsel-native { display: none !important; }
+.fsel { justify-content: space-between; gap: 8px; width: 100%; min-width: 0; padding: 8px 10px; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r); text-align: left; font-weight: 400; }
+.fsel-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fsel-c { flex: none; width: 7px; height: 7px; margin: -3px 2px 0; border-right: 1.5px solid var(--ink-soft); border-bottom: 1.5px solid var(--ink-soft); transform: rotate(45deg); }
+@media (prefers-reduced-motion: no-preference) { .fsel-c { transition: transform var(--menu-dur) var(--menu-ease), margin var(--menu-dur) var(--menu-ease); } }
+.fsel.menu-open { outline: 1.5px solid var(--ai); outline-offset: -1.5px; }
+.fsel.menu-open .fsel-c { transform: rotate(-135deg); margin-top: 4px; }   /* 開いている間は ∧ */
+.slot-row .fsel { padding: 4px 8px; }
+@media (max-width: 700px) { .slot-row .fsel { padding-left: 6px; padding-right: 4px; font-size: 14px; } }
+.mkmenu.list { flex-direction: column; gap: 0; overflow-y: auto; overscroll-behavior: contain; }
+.mkmenu.list .mi { justify-content: flex-start; min-height: 40px; padding: 0 14px; font-size: 15px; font-weight: 400; color: var(--ink); white-space: nowrap; flex: none; }
+.mkmenu.list .mi.cur { font-weight: 700; color: var(--heat-ink1); }
+.mkmenu.list .mi:hover, .mkmenu.list .mi:focus-visible { color: var(--hover-tint-ink); }
+
+/* ===== 操作で画面に出てきたものを、ふわっと出す（タブ・入力のしかた・編集する人・開いた欄・日の詳細・知らせ・出力の窓）===== */
+:root { --appear-dur: 640ms; --appear-ease: ease; --appear-y: 17px; --appear-scale: .99; --appear-blur: 0px;
+  --mark-dur: 350ms; --mark-ease: linear; --mark-from: 0.85; --mark-stagger: 8ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .appear { animation: appearIn var(--appear-dur) var(--appear-ease) both; }
+  dialog.dlg[open] { animation: appearIn var(--appear-dur) var(--appear-ease) both; }
+  dialog.dlg[open]::backdrop { animation: backdropIn var(--appear-dur) ease both; }
+  /* ○△✕ を付けた枠：印が小さく（--mark-from）から弾んで出て、地の色は淡い色から決まった色へ */
+  .paint.marked b { animation: markIn var(--mark-dur) var(--mark-ease) both; animation-delay: calc(var(--i, 0) * var(--mark-stagger)); }
+  .paint.marked { animation: markBg var(--mark-dur) ease-out both; animation-delay: calc(var(--i, 0) * var(--mark-stagger)); }
+}
+@keyframes appearIn { from { opacity: 0; transform: translateY(var(--appear-y)) scale(var(--appear-scale)); filter: blur(var(--appear-blur)); } }
+@keyframes backdropIn { from { opacity: 0; } }
+@keyframes markIn { from { opacity: 0; transform: scale(var(--mark-from)); } }
+@keyframes markBg { from { background: var(--hover-tint); } }
+
+/* ===== まとめて選択（入力する）=====
+   ボタンの動きは、カレンダーの昼・夜の枠（.paint）と同じにする（利用者の指定）：カーソルを合わせると --hover-scale へ縮んで淡い色、
+   押すと --press-scale へ縮む。時間とイージングも同じ --hover-dur・--hover-ease。調整パネルの「カーソルを合わせる・押す」で両方が一緒に変わる */
+:root { --btn-hover-scale: var(--hover-scale); --btn-press-scale: var(--press-scale); --btn-press-dur: var(--hover-dur); --btn-release-dur: var(--hover-dur);
+  --btn-release-ease: var(--hover-ease); --btn-press-ease: var(--hover-ease); --btn-tint-dur: var(--hover-dur); --btn-select-dur: var(--hover-dur); }
+   ボタン：カーソルを合わせると少し縮んで淡い色、押している間はもう少し縮む。選んだボタンは淡い色から濃い色へ（--pop-*）。
+   カレンダー：まとめて選択で選ばれた枠・日の枠線が、順に少しずつずれて浮かび、外れたときは薄れて消える（--pick-*） */
+:root { --pick-dur: 280ms; --pick-ease: ease-out; --pick-stagger: 6ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .bulk button { transition: transform var(--btn-release-dur) var(--btn-release-ease), background-color var(--btn-tint-dur) var(--hover-ease), color var(--btn-tint-dur) var(--hover-ease), border-color var(--btn-tint-dur) var(--hover-ease); }
+  /* 選んだときは膨らませず、淡い色から濃い色へ変わるだけ（利用者の指定） */
+  .bulk button.popon { animation: markBg var(--mark-dur) ease-out backwards; }
+  /* 外したとき：選んでいたときの濃い色から、今の色（カーソルが乗っていれば淡い色）へ続けて変わる */
+  .bulk button.popoff { animation: lightenOnly var(--mark-dur) ease-out backwards; }
+  .bulk .tg.pickmode.popoff { animation-name: lightenAi; }
+  /* ボタンの字は、昼・夜の枠の ○△✕ と同じように小さくから出てくる（--mark-*） */
+  .bulk button > span { display: inline-block; }
+  .bulk button.popon > span, .bulk button.popoff > span { animation: markIn var(--mark-dur) var(--mark-ease) backwards; }
+  .paint.pickin { animation: pickIn var(--pick-dur) var(--pick-ease) both; animation-delay: calc(var(--j, 0) * var(--pick-stagger)); }
+  .paint.pickout { animation: pickOut var(--pick-dur) var(--pick-ease) both; animation-delay: calc(var(--j, 0) * var(--pick-stagger)); }
+  .months.mine .cell.selin { animation: selIn var(--pick-dur) var(--pick-ease) both; animation-delay: calc(var(--j, 0) * var(--pick-stagger)); }
+  .months.mine .cell.selout { animation: selOut var(--pick-dur) var(--pick-ease) both; animation-delay: calc(var(--j, 0) * var(--pick-stagger)); }
+  /* 印を付けた動き（marked）と重なったときは、印の動きを優先する */
+  .paint.marked.pickin, .paint.marked.pickout { animation: markBg var(--mark-dur) ease-out both; animation-delay: calc(var(--i, 0) * var(--mark-stagger)); }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .bulk button:not(:disabled):hover { transform: scale(var(--btn-hover-scale)); }
+  .bulk button:not(:disabled):active { transform: scale(var(--btn-press-scale));
+    transition: transform var(--btn-press-dur) var(--btn-press-ease), background-color var(--btn-tint-dur) var(--hover-ease), color var(--btn-tint-dur) var(--hover-ease), border-color var(--btn-tint-dur) var(--hover-ease); }
+}
+@media (hover: hover) {
+  .bulk button:not(:disabled):not(.on):hover { background: var(--hover-tint); color: var(--hover-tint-ink); border-color: var(--hover-edge); }
+}
+.bulk button.is-hover { transform: scale(var(--btn-hover-scale)); }
+.bulk button.is-active { transform: scale(var(--btn-press-scale)); }
+@keyframes lightenOnly { 0% { background: var(--heat2); color: var(--heat-ink2); border-color: var(--ai); } }
+@keyframes lightenAi { 0% { background: var(--ai); color: var(--ai-ink); border-color: var(--ai); } }
+@keyframes deepenOnly { 0% { background: var(--pop-from); color: var(--hover-tint-ink); border-color: var(--hover-edge); } }
+@keyframes pickIn { from { outline-color: transparent; } }
+@keyframes pickOut { from { outline: 1.5px solid var(--ai); outline-offset: -1.5px; } to { outline: 1.5px solid transparent; outline-offset: -1.5px; } }
+@keyframes selIn { from { box-shadow: inset 0 0 0 1.5px transparent; } }
+@keyframes selOut { from { box-shadow: inset 0 0 0 1.5px var(--ai); } to { box-shadow: inset 0 0 0 1.5px transparent; } }
+
+/* ===== ページの移り変わり（作る → 日程あわせ、一覧から開く、見出しの「あわせ暦」など）=====
+   使えるブラウザ（Chrome・Edge 126 以降、Safari 18.2 以降）は、前のページが消えて次のページがふわっと出る。
+   使えないブラウザは、読み込んだときに .page-in でふわっと出す */
+@view-transition { navigation: auto; }
+:root { --page-dur: 360ms; --page-ease: ease; --page-y: 8px; --page-out: .6; --slide-x: 18px; }
+::view-transition-old(root) { animation: pageOut calc(var(--page-dur) * var(--page-out)) ease both; }
+::view-transition-new(root) { animation: pageIn var(--page-dur) var(--page-ease) both; }
+.page-in { animation: pageIn var(--page-dur) var(--page-ease) both; }
+@keyframes pageOut { to { opacity: 0; } }
+@keyframes pageIn { from { opacity: 0; transform: translateY(var(--page-y)); } }
+/* 日を選ぶカレンダーで月を移ったとき：移った向きから滑って出る */
+@media (prefers-reduced-motion: no-preference) {
+  .slide { animation: slideIn var(--appear-dur) var(--appear-ease) both; }
+}
+@keyframes slideIn { from { opacity: 0; transform: translateX(calc(var(--slide-dir, 1) * var(--slide-x))); } }
+
+/* ===== 端末で「動きを減らす」にしている人：動かさず、色の濃さだけでふわっと出す ===== */
+@keyframes fadeOnly { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .appear, .slide, .page-in, dialog.dlg[open] { animation: fadeOnly var(--appear-dur) ease both; }
+  ::view-transition-new(root) { animation: fadeOnly var(--page-dur) ease both; }
+  .paint.marked b { animation: fadeOnly var(--mark-dur) ease both; }
+  .paint.pickin, .paint.pickout, .months.mine .cell.selin, .months.mine .cell.selout { animation-duration: var(--pick-dur); animation-delay: 0s; }
+  .paint.pickin { animation-name: pickIn; } .paint.pickout { animation-name: pickOut; }
+  .months.mine .cell.selin { animation-name: selIn; } .months.mine .cell.selout { animation-name: selOut; }
+  .mkmenu { transition: opacity var(--menu-dur) ease; transform: none; }
+  .mkmenu.above { transform: none; }
+}
+
+/* ===== まとめて選択の「時間帯」と「選んだ枠に ○△✕」：カレンダーを見ている間ずっと画面の上に貼り付ける（PC・スマホとも。利用者の指定）=====
+   曜日・日付の行はそのまま流れ、この2行だけが上に残る。下のカレンダーが透けないよう、紙の地で塗る */
+.bulk.bulkbar { position: sticky; top: 0; z-index: 4; width: auto; max-width: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px;
+  margin: -8px 0 0; padding: 8px 0; border-top: 0; border-bottom: 1px solid var(--rule); background: var(--sheet); }
+.bulk.bulkbar .bulk-row { flex-wrap: nowrap; align-items: center; }
+.bulk.bulkbar .lbl { width: auto; min-width: 0; min-height: 0; padding-right: 4px; }
+@media (max-width: 700px) {
+  /* スマホ：見出しと時刻を省いて「昼 夜｜○ △ ✕ 消す」の1行にし、カレンダーを隠す高さを減らす */
+  .bulk.bulkbar { gap: 4px 12px; padding: 6px 0; }
+  .bulk.bulkbar .lbl, .bulk.bulkbar .hrs { display: none; }
+  .bulk.bulkbar .tg { min-width: 44px; }
+  .bulk.bulkbar .apply { min-width: 44px; padding-left: 8px; padding-right: 8px; }
+}
+
+/* ===== 自分のカレンダーの見出しの曜日：✓ は付けず、昼・夜の枠で ○△✕ を選んだときと同じ動きにする（まとめて選択のボタンも同じ。利用者の指定）=====
+   カーソルを合わせると縮んで淡い色、押すと縮み、離すと戻る（--hover-*・--press-scale）。
+   選ぶと淡い色から濃い色へ変わり、曜日の字が小さくから出てくる（--mark-*。枠の印と同じ）。外すと濃い色から元の色へ */
+@media (prefers-reduced-motion: no-preference) {
+  .months.mine button.wd { transition: transform var(--hover-dur) var(--hover-ease), background-color var(--hover-dur) var(--hover-ease), color var(--hover-dur) var(--hover-ease), border-color var(--hover-dur) var(--hover-ease); }
+  .months.mine button.wd.popon { animation: markBg var(--mark-dur) ease-out backwards; }
+  .months.mine button.wd.popoff { animation: lightenOnly var(--mark-dur) ease-out backwards; }
+  .months.mine button.wd > span { display: inline-block; }
+  .months.mine button.wd.popon > span, .months.mine button.wd.popoff > span { animation: markIn var(--mark-dur) var(--mark-ease) backwards; }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .months.mine button.wd:hover { transform: scale(var(--hover-scale)); }
+  .months.mine button.wd:active { transform: scale(var(--press-scale)); }
+}
+@media (hover: hover) {
+  .months.mine button.wd:not(.on):hover { background: var(--hover-tint); color: var(--hover-tint-ink); border-color: var(--hover-edge); }
 }
