@@ -198,4 +198,22 @@ test('混み合っているとき（ロックが取れない）はエラーで�
   assert.match(r.error, /混み合って/);
 });
 
+test('= + - @ で始まる題名・id は数式にせず、文字のまま入れる', () => {
+  const { ss, gs } = fresh();
+  const titles = ['=SUM(1,2)', '=IMPORTDATA("https://example.com")', '+81 に電話', '-買い物', '@田中さんに連絡'];
+  const ops = titles.map((t, i) => ({ op: 'add', id: 'i-' + i, title: t, due: '', createdAt: T0 + i }));
+  ops.push({ op: 'add', id: '=id', title: 'id が = で始まる', due: '', createdAt: T0 + 9 });
+  let r = gs.post({ ops });
+  assert.deepStrictEqual(r.items.map((t) => t.title), titles.concat(['id が = で始まる']));
+  const cells = ss.getSheetByName('ToDo').getRange(2, 1, 6, 7).getValues();
+  assert.deepStrictEqual(cells.map((row) => row[1]), titles.concat(['id が = で始まる']), 'シートにも文字のまま入る');
+  assert.strictEqual(cells[5][3], '=id');
+  // 読み戻して書き直しても変わらない（次の操作でシート全体を書き直すため）
+  r = gs.post({ ops: [{ op: 'set', id: 'i-0', done: true, at: T0 + 100 }] });
+  assert.strictEqual(r.items[0].title, '=SUM(1,2)');
+  // 削除済みのシートにも文字のまま入る
+  r = gs.post({ ops: [{ op: 'remove', id: '=id' }] });
+  assert.strictEqual(ss.getSheetByName('削除済み').getRange(2, 1, 1, 2).getValues()[0][0], '=id');
+});
+
 console.log('\n' + passed + ' 件すべて通過');

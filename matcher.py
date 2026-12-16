@@ -1142,6 +1142,9 @@ LIMITS = {
     # 名前: (回数, 秒)。全体の上限は、ことばパレットの無料枠（1日におよそ 700 回分）を使い切らない量
     "create_ip": (10, 3600), "create_all": (200, 86400),
     "join_ip": (40, 3600), "write_ip": (900, 3600),
+    # 全体の上限。接続元の IP を偽られても、これ以上は増やせない（参加者の行でシートが埋まるのを防ぐ）。
+    # 書き込みは Google Sheets API の書き込みの上限（1分に60回＝1時間に3600回）を使い切らない量
+    "join_all": (500, 86400), "write_all": (2400, 3600),
 }
 
 
@@ -1418,12 +1421,29 @@ class Matcher:
             return 500, "application/json; charset=utf-8", \
                 _json({"ok": False, "error": f"処理中にエラーが発生しました（{type(e).__name__}）"}), {}
 
-    @staticmethod
-    def _client_ip(headers):
-        # Render は X-Forwarded-For に接続元を入れる。先頭は偽れるが、ここでは回数の目安にしか使わない
-        # （全体の上限は別にあるので、偽っても大量には作れない）
-        xff = (headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        return xff or headers.get("_peer", "?")
+    _ip_source_logged = False
+
+    @classmethod
+    def _client_ip(cls, headers):
+        """回数の上限に使う接続元。
+        Render は利用者が送った X-Forwarded-For を消さずに後ろへ付け足すので、先頭の値は偽れる。
+        そこで、Render の前にいる Cloudflare が付け直す CF-Connecting-IP を先に使い、
+        無ければ True-Client-IP、それも無ければ X-Forwarded-For の最後（Render が付けた値）を使う。
+        どれも偽れる可能性は残るので、全体の上限（create_all・join_all・write_all）を別に置いている"""
+        src, ip = "peer", ""
+        for name in ("CF-Connecting-IP", "True-Client-IP"):
+            v = (headers.get(name) or "").strip()
+            if v:
+                src, ip = name, v
+                break
+        if not ip:
+            parts = [p.strip() for p in (headers.get("X-Forwarded-For") or "").split(",") if p.strip()]
+            if parts:
+                src, ip = "X-Forwarded-For の最後", parts[-1]
+        if not cls._ip_source_logged:                   # どのヘッダーが届いているかを1度だけ記録する（IP は出さない）
+            cls._ip_source_logged = True
+            _log(f"接続元の判定に使うヘッダー: {src}")
+        return ip or headers.get("_peer", "?")
 
     def _base_url(self, headers):
         if self.public_url:
@@ -1518,6 +1538,9 @@ class Matcher:
         eid, verb = m.groups()
         if not self.limiter.allow("write_ip", ip, *LIMITS["write_ip"]):
             raise MatcherError("短い時間に操作しすぎです。少し待ってください", 429)
+        # 表示（view）は作った人の画面が30秒ごとに呼ぶので、全体の上限には数えない（書き込まないため）
+        if verb != "view" and not self.limiter.allow("write_all", "*", *LIMITS["write_all"]):
+            raise MatcherError("いま混み合っています。しばらく待ってからもう一度試してください", 429)
         admin = body.get("admin") if isinstance(body.get("admin"), str) else None
         if verb == "view":                             # 作った人の鍵を確かめて、管理のボタンを出すかを返す
             event, people = self.store.get(eid)
@@ -1525,6 +1548,8 @@ class Matcher:
         if verb == "join":
             if not self.limiter.allow("join_ip", ip, *LIMITS["join_ip"]):
                 raise MatcherError("短い時間に参加者を増やしすぎです。少し待ってください", 429)
+            if not self.limiter.allow("join_all", "*", *LIMITS["join_all"]):
+                raise MatcherError("今日はこれ以上参加者を増やせません。明日もう一度試してください", 429)
             name = clean_text(body.get("name"), MAX_NAME, "名前")
             mode = body.get("mode") if body.get("mode") in MODES else "rough"
             person, key = self.store.join(eid, name, mode)

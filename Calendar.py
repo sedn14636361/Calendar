@@ -2978,7 +2978,8 @@ class HealthHandler(BaseHTTPRequestHandler):
                                   json.dumps({"ok": False, "error": "送られた中身が大きすぎます"},
                                              ensure_ascii=False).encode("utf-8"), with_body)
             body = self.rfile.read(length)
-        headers = {k: self.headers.get(k) for k in ("Host", "X-Forwarded-For", "X-Forwarded-Proto")}
+        headers = {k: self.headers.get(k) for k in ("Host", "X-Forwarded-For", "X-Forwarded-Proto",
+                                                     "CF-Connecting-IP", "True-Client-IP")}
         headers["_peer"] = self.client_address[0] if self.client_address else "?"
         code, ctype, data, extra = MATCHER.handle(method, path, headers, body)
         self.send_response(code)
