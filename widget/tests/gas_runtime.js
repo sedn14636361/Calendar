@@ -58,7 +58,15 @@ class FakeRange {
     if (values.length !== this.nr || values.some((row) => row.length !== this.nc)) {
       throw new Error('setValues の大きさが範囲と合いません');
     }
-    values.forEach((row, i) => row.forEach((v, j) => this.sheet.set(this.r + i, this.c + j, v)));
+    // 本物のスプレッドシートと同じく、先頭が ' の文字は ' を外して文字として入れ、
+    // 先頭が = の文字は数式として扱う（ここでは計算せず、数式になったことが分かる印にする）
+    const asCell = (v) => {
+      if (typeof v !== 'string') return v;
+      if (v.startsWith("'")) return v.slice(1);
+      if (v.startsWith('=')) return '#数式:' + v;
+      return v;
+    };
+    values.forEach((row, i) => row.forEach((v, j) => this.sheet.set(this.r + i, this.c + j, asCell(v))));
     return this;
   }
   clearContent() {

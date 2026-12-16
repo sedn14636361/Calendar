@@ -162,7 +162,7 @@ function openStore_() {
       if (changed) {
         const oldCount = Math.max(lastRow - 1, 0);
         if (rows.length) {
-          sh.getRange(2, 1, rows.length, NCOL).setValues(rows);
+          sh.getRange(2, 1, rows.length, NCOL).setValues(rows.map(asTextRow_));
           sh.getRange(2, 1, rows.length, 1).insertCheckboxes();
         }
         if (oldCount > rows.length) sh.getRange(2 + rows.length, 1, oldCount - rows.length, NCOL).clearContent();
@@ -172,13 +172,22 @@ function openStore_() {
         const keep = all.slice(Math.max(0, all.length - MAX_DELETED));
         if (keep.length < all.length) {
           del.getRange(2, 1, delRows.length, 2).clearContent();
-          del.getRange(2, 1, keep.length, 2).setValues(keep);
+          del.getRange(2, 1, keep.length, 2).setValues(keep.map(asTextRow_));
         } else {
-          del.getRange(delLast + 1 < 2 ? 2 : delLast + 1, 1, newlyDeleted.length, 2).setValues(newlyDeleted);
+          del.getRange(delLast + 1 < 2 ? 2 : delLast + 1, 1, newlyDeleted.length, 2).setValues(newlyDeleted.map(asTextRow_));
         }
       }
     },
   };
+}
+
+// = + - @ で始まる文字は、そのまま書くとスプレッドシートが数式として読む（=IMPORTDATA(…) などが動いてしまう）。
+// 先頭に ' を付けて、文字として入れる。' はセルの中身には残らないので、読み戻したときは元の文字のまま
+function asText_(v) {
+  return (typeof v === 'string' && /^[=+\-@]/.test(v)) ? "'" + v : v;
+}
+function asTextRow_(row) {
+  return row.map(asText_);
 }
 
 function isDate_(v) {
